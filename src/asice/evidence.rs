@@ -31,7 +31,7 @@ const OTHER: Tag = Tag::ContextSpecific {
 pub(super) struct Envelope {
     version: CmsVersion,
     digest_algorithms: DigestAlgorithmIdentifiers,
-    encap_content_info: EncapsulatedContentInfo,
+    pub(super) encap_content_info: EncapsulatedContentInfo,
     #[asn1(context_specific = "0", tag_mode = "IMPLICIT")]
     pub(super) certificates: CertificateSet,
     #[asn1(context_specific = "1", tag_mode = "IMPLICIT", optional = "true")]

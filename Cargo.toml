@@ -1,11 +1,11 @@
 [package]
 name = "ua-kep"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
 exclude = [".samples/**", ".DS_Store"]
-description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E, RSA, ECDSA and DSTU 4145 verification"
+description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E/S, RSA, ECDSA and DSTU 4145 verification"
 
 [features]
 default = ["pure-rust", "asice", "keys", "multi-sharing"]

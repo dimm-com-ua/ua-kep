@@ -295,19 +295,20 @@ impl TrustStore {
         Ok(output)
     }
     pub fn complete_lta(&self, lt: &Package, transport: &dyn Transport) -> Result<Package> {
-        let req = self.archive_request(lt.signature(), Some(lt.manifest()), &[])?;
+        let req = self.archive_request(lt.signature(), Some(lt.signed_bytes()), &[])?;
         let response = Context::new(self, lt, Some(transport))?.fetch(
             lt.signer(),
             Service::Timestamp,
             &req,
         )?;
-        let sig = self.apply_archive(lt.signature(), Some(lt.manifest()), &req, &response, &[])?;
-        Package::assemble(
-            lt.name(),
-            lt.document().to_vec(),
-            lt.manifest().to_vec(),
-            sig,
-        )
+        let sig = self.apply_archive(
+            lt.signature(),
+            Some(lt.signed_bytes()),
+            &req,
+            &response,
+            &[],
+        )?;
+        lt.replace_signature(sig)
     }
 }
 fn same_imprint(actual: &MessageImprint, expected: &MessageImprint) -> bool {

@@ -1,4 +1,4 @@
-//! Single-document ASiC-E, one detached CMS signature over the original XML bytes.
+//! ASiC-E manifests and ASiC-S payloads with one detached CMS signature.
 //! Verification establishes integrity only. No extraction or network access.
 mod evidence;
 pub mod trust;
@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+const SIMPLE: &[u8] = b"application/vnd.etsi.asic-s+zip";
+const SIMPLE_SIG: &str = "META-INF/signature.p7s";
+const MAX_DOCS: usize = 32;
 const MIME: &[u8] = b"application/vnd.etsi.asic-e+zip";
 const MANIFEST: &str = "META-INF/ASiCManifest001.xml";
 const SIGNATURE: &str = "META-INF/signature001.p7s";
@@ -46,13 +49,13 @@ fn digest(data: &[u8]) -> String {
     STANDARD.encode(Sha256::digest(data))
 }
 
-fn check_manifest(xml: &[u8], name: &str, data: &[u8]) -> Result<String> {
+fn check_manifest(xml: &[u8], docs: &mut [Document]) -> Result<()> {
     let bad = || Error::Package("invalid ASiC manifest");
     let doc = roxmltree::Document::parse_with_options(
         std::str::from_utf8(xml).map_err(|_| bad())?,
         roxmltree::ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 64,
+            nodes_limit: 512,
             ..Default::default()
         },
     )
@@ -62,42 +65,54 @@ fn check_manifest(xml: &[u8], name: &str, data: &[u8]) -> Result<String> {
         .children()
         .filter(|n| n.is_element())
         .collect::<Vec<_>>();
-    let [sig, obj] = refs.as_slice() else {
+    let [sig, objects @ ..] = refs.as_slice() else {
         return Err(bad());
     };
-    let fields = obj
-        .children()
-        .filter(|n| n.is_element())
-        .collect::<Vec<_>>();
-    let [method, value] = fields.as_slice() else {
-        return Err(bad());
-    };
-    let mime = obj.attribute("MimeType").ok_or_else(bad)?;
-    if !root.has_tag_name((ASIC, "ASiCManifest"))
-        || !sig.has_tag_name((ASIC, "SigReference"))
-        || sig.attribute("URI") != Some(SIGNATURE)
-        || sig.attribute("MimeType") != Some("application/pkcs7-signature")
-        || !obj.has_tag_name((ASIC, "DataObjectReference"))
-        || obj.attribute("URI") != Some(name)
-        || !valid_mime(mime)
-        || !method.has_tag_name((DS, "DigestMethod"))
-        || method.attribute("Algorithm") != Some(HASH)
-        || !value.has_tag_name((DS, "DigestValue"))
-        || value.children().count() != 1
-        || sig.has_children()
-        || method.has_children()
-        || root.attributes().len() != 0
-        || sig.attributes().len() != 2
-        || obj.attributes().len() != 2
-        || method.attributes().len() != 1
-        || value.attributes().len() != 0
-    {
+    if objects.len() != docs.len() {
         return Err(bad());
     }
-    if value.text().map(str::trim) != Some(digest(data).as_str()) {
-        return Err(Error::InvalidSignature);
+    for (idx, obj) in objects.iter().enumerate() {
+        let name = obj.attribute("URI").ok_or_else(bad)?;
+        let pos = docs[idx..]
+            .iter()
+            .position(|d| d.name == name)
+            .ok_or_else(bad)?;
+        docs.swap(idx, idx + pos);
+        let data = &docs[idx].data;
+        let fields = obj
+            .children()
+            .filter(|n| n.is_element())
+            .collect::<Vec<_>>();
+        let [method, value] = fields.as_slice() else {
+            return Err(bad());
+        };
+        let mime = obj.attribute("MimeType").ok_or_else(bad)?;
+        if !root.has_tag_name((ASIC, "ASiCManifest"))
+            || !sig.has_tag_name((ASIC, "SigReference"))
+            || sig.attribute("URI") != Some(SIGNATURE)
+            || sig.attribute("MimeType") != Some("application/pkcs7-signature")
+            || !obj.has_tag_name((ASIC, "DataObjectReference"))
+            || !valid_mime(mime)
+            || !method.has_tag_name((DS, "DigestMethod"))
+            || method.attribute("Algorithm") != Some(HASH)
+            || !value.has_tag_name((DS, "DigestValue"))
+            || value.children().count() != 1
+            || sig.has_children()
+            || method.has_children()
+            || root.attributes().len() != 0
+            || sig.attributes().len() != 2
+            || obj.attributes().len() != 2
+            || method.attributes().len() != 1
+            || value.attributes().len() != 0
+        {
+            return Err(bad());
+        }
+        if value.text().map(str::trim) != Some(digest(data).as_str()) {
+            return Err(Error::InvalidSignature);
+        }
+        docs[idx].mime = mime.to_owned();
     }
-    Ok(mime.to_owned())
+    Ok(())
 }
 
 /// Generate the exact UTF-8 bytes to send to a detached signer.
@@ -105,33 +120,86 @@ pub fn manifest(name: &str, mime: &str, data: &[u8]) -> Result<Vec<u8>> {
     if !valid_name(name) || !valid_mime(mime) || data.len() > MAX_DATA {
         return Err(Error::Package("invalid document"));
     }
-    let hash = digest(data);
-    Ok(format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?><asic:ASiCManifest xmlns:asic="{ASIC}"><asic:SigReference MimeType="application/pkcs7-signature" URI="{SIGNATURE}"/><asic:DataObjectReference MimeType="{mime}" URI="{name}"><ds:DigestMethod Algorithm="{HASH}" xmlns:ds="{DS}"/><ds:DigestValue xmlns:ds="{DS}">{hash}</ds:DigestValue></asic:DataObjectReference></asic:ASiCManifest>"#).into_bytes())
+    Ok(render([(name, mime, data)]))
 }
 
-/// Immutable verified payload. Signer identity, TSA trust and OCSP status remain untrusted.
+fn render<'a>(docs: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>) -> Vec<u8> {
+    let mut xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?><asic:ASiCManifest xmlns:asic="{ASIC}"><asic:SigReference MimeType="application/pkcs7-signature" URI="{SIGNATURE}"/>"#
+    );
+    for (name, mime, data) in docs {
+        let hash = digest(data);
+        xml.push_str(&format!(r#"<asic:DataObjectReference MimeType="{mime}" URI="{name}"><ds:DigestMethod Algorithm="{HASH}" xmlns:ds="{DS}"/><ds:DigestValue xmlns:ds="{DS}">{hash}</ds:DigestValue></asic:DataObjectReference>"#));
+    }
+    xml.push_str("</asic:ASiCManifest>");
+    xml.into_bytes()
+}
+
+#[derive(Clone)]
+pub struct Document {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+fn validate_docs(docs: &[Document]) -> Result<()> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut remaining = MAX_DATA;
+    if !(1..=MAX_DOCS).contains(&docs.len()) {
+        return Err(Error::Package("document count"));
+    }
+    for d in docs {
+        if !valid_name(&d.name)
+            || !valid_mime(&d.mime)
+            || !names.insert(d.name.to_ascii_lowercase())
+            || d.data.len() > remaining
+        {
+            return Err(Error::Package("invalid or duplicate document"));
+        }
+        remaining -= d.data.len();
+    }
+    Ok(())
+}
+pub fn manifest_many(docs: &[Document]) -> Result<Vec<u8>> {
+    validate_docs(docs)?;
+    Ok(render(docs.iter().map(|d| {
+        (d.name.as_str(), d.mime.as_str(), d.data.as_slice())
+    })))
+}
+
+/// Immutable verified payloads in manifest order. Trust must be checked separately.
 pub struct Package {
-    name: String,
-    mime: String,
-    data: Vec<u8>,
-    xml: Vec<u8>,
+    docs: Vec<Document>,
+    xml: Option<Vec<u8>>,
     signature: Vec<u8>,
     signer: Certificate,
+    pub(crate) digest: DigestAlgorithm,
+    pub(crate) signature_oid: String,
     evidence: Evidence,
 }
 
 impl Package {
+    pub fn documents(&self) -> &[Document] {
+        &self.docs
+    }
+    pub fn is_simple(&self) -> bool {
+        self.xml.is_none()
+    }
+    pub fn signed_bytes(&self) -> &[u8] {
+        self.xml.as_deref().unwrap_or_else(|| self.document())
+    }
+    /// First payload in manifest order.
     pub fn name(&self) -> &str {
-        &self.name
+        &self.docs[0].name
     }
     pub fn mime_type(&self) -> &str {
-        &self.mime
+        &self.docs[0].mime
     }
     pub fn document(&self) -> &[u8] {
-        &self.data
+        &self.docs[0].data
     }
+    /// For ASiC-S this returns the signed document bytes. Prefer signed_bytes().
     pub fn manifest(&self) -> &[u8] {
-        &self.xml
+        self.signed_bytes()
     }
     pub fn signature(&self) -> &[u8] {
         &self.signature
@@ -151,22 +219,80 @@ impl Package {
 
     /// Accepts externally signed CMS too. Never reformat XML after signing.
     pub fn assemble(name: &str, data: Vec<u8>, xml: Vec<u8>, signature: Vec<u8>) -> Result<Self> {
-        if !valid_name(name)
-            || data.len() > MAX_DATA
-            || xml.len() > MAX_XML
-            || signature.len() > MAX_SIG
-        {
-            return Err(Error::Package("name or size limit"));
+        Self::assemble_many(vec![(name.to_owned(), data)], xml, signature)
+    }
+
+    pub fn sign_many(docs: Vec<Document>, provider: &dyn Provider) -> Result<Self> {
+        let xml = manifest_many(&docs)?;
+        let signature = provider.sign_manifest(&xml)?;
+        Self::build(docs, Some(xml), signature)
+    }
+
+    pub fn assemble_many(
+        files: Vec<(String, Vec<u8>)>,
+        xml: Vec<u8>,
+        signature: Vec<u8>,
+    ) -> Result<Self> {
+        Self::build(
+            files
+                .into_iter()
+                .map(|(name, data)| Document {
+                    name,
+                    data,
+                    mime: "application/octet-stream".into(),
+                })
+                .collect(),
+            Some(xml),
+            signature,
+        )
+    }
+
+    pub fn sign_simple(name: &str, data: Vec<u8>, provider: &dyn Provider) -> Result<Self> {
+        if !valid_name(name) || data.len() > MAX_DATA {
+            return Err(Error::Package("invalid document"));
         }
-        let mime = check_manifest(&xml, name, &data)?;
-        let (verified, evidence) = evidence::verify(&signature, &xml)?;
+        let signature = provider.sign_detached(&data)?;
+        Self::assemble_simple(name, data, signature)
+    }
+
+    pub fn assemble_simple(name: &str, data: Vec<u8>, signature: Vec<u8>) -> Result<Self> {
+        Self::build(
+            vec![Document {
+                name: name.into(),
+                data,
+                mime: "application/octet-stream".into(),
+            }],
+            None,
+            signature,
+        )
+    }
+
+    fn replace_signature(&self, signature: Vec<u8>) -> Result<Self> {
+        Self::build(self.docs.clone(), self.xml.clone(), signature)
+    }
+
+    fn build(mut docs: Vec<Document>, xml: Option<Vec<u8>>, signature: Vec<u8>) -> Result<Self> {
+        validate_docs(&docs)?;
+        if signature.len() > MAX_SIG || xml.as_ref().is_some_and(|v| v.len() > MAX_XML) {
+            return Err(Error::Package("size limit"));
+        }
+        let signed = if let Some(bytes) = &xml {
+            check_manifest(bytes, &mut docs)?;
+            bytes.as_slice()
+        } else {
+            if docs.len() != 1 {
+                return Err(Error::Package("expected one payload"));
+            }
+            &docs[0].data
+        };
+        let (verified, evidence) = evidence::verify(&signature, signed)?;
         Ok(Self {
-            name: name.to_owned(),
-            mime,
-            data,
+            docs,
             xml,
             signature,
             signer: verified.certificate,
+            digest: verified.digest,
+            signature_oid: verified.signature_oid,
             evidence,
         })
     }
@@ -179,18 +305,63 @@ impl Package {
     /// Attach externally obtained material without changing the signed attributes.
     pub fn with_evidence(self, evidence: Evidence) -> Result<Self> {
         let signature = evidence::extend(&self.signature, evidence)?;
-        Self::assemble(&self.name, self.data, self.xml, signature)
+        Self::build(self.docs, self.xml, signature)
     }
 
     pub fn read(bytes: &[u8]) -> Result<Self> {
+        let p = Self::read_any(bytes)?;
+        if p.is_simple() || p.docs.len() != 1 {
+            return Err(Error::Package("expected single-document ASiC-E"));
+        }
+        Ok(p)
+    }
+
+    pub(crate) fn detect(bytes: &[u8]) -> Result<bool> {
+        Self::open_archive(bytes).map(|(simple, _)| simple)
+    }
+    fn open_archive(bytes: &[u8]) -> Result<(bool, zip::ZipArchive<Cursor<&[u8]>>)> {
         if bytes.len() > MAX_DATA + MAX_SIG + 2 * MAX_XML {
             return Err(Error::Package("archive too large"));
         }
-        let mut archive = crate::checked_zip(bytes, 4)?;
-        if archive.len() != 4 {
-            return Err(Error::Package("unexpected ZIP entries"));
+        let mut zip = crate::checked_zip(bytes, MAX_DOCS + 3)?;
+        // ASiC-S permits omission of the media type. Require exactly the
+        // signature and one flat payload before accepting that layout.
+        if zip.len() == 2 && zip.offset() == 0 {
+            let mut saw_sig = false;
+            let mut saw_data = false;
+            for i in 0..2 {
+                let entry = zip.by_index_raw(i)?;
+                let name = std::str::from_utf8(entry.name_raw())
+                    .map_err(|_| Error::Package("filename encoding"))?;
+                saw_sig |= name == SIMPLE_SIG;
+                saw_data |= valid_name(name);
+            }
+            if saw_sig && saw_data {
+                return Ok((true, zip));
+            }
         }
-        let mut payload = None;
+        let entry = zip.by_name("mimetype")?;
+        if entry.header_start() != 0
+            || entry.compression() != CompressionMethod::Stored
+            || entry.size() != MIME.len() as u64
+        {
+            return Err(Error::Package("invalid mimetype"));
+        }
+        let mut buf = Vec::new();
+        entry.take(MIME.len() as u64 + 1).read_to_end(&mut buf)?;
+        match buf.as_slice() {
+            MIME => Ok((false, zip)),
+            SIMPLE => Ok((true, zip)),
+            _ => Err(Error::Package("unknown mimetype")),
+        }
+    }
+
+    /// Verify all entries of a supported ASiC-E or ASiC-S archive.
+    pub fn read_any(bytes: &[u8]) -> Result<Self> {
+        let (simple, mut archive) = Self::open_archive(bytes)?;
+        let mut payload = Vec::new();
+        let mut remaining = MAX_DATA;
+        let sig_name = if simple { SIMPLE_SIG } else { SIGNATURE };
         let mut xml = None;
         let mut signature = None;
         for i in 0..archive.len() {
@@ -215,9 +386,9 @@ impl Package {
                 {
                     MIME.len()
                 }
-                MANIFEST => MAX_XML,
-                SIGNATURE => MAX_SIG,
-                _ if valid_name(&name) => MAX_DATA,
+                MANIFEST if !simple => MAX_XML,
+                n if n == sig_name => MAX_SIG,
+                _ if valid_name(&name) => remaining,
                 _ => return Err(Error::Package("unexpected filename")),
             };
             let size = file.size();
@@ -230,31 +401,51 @@ impl Package {
                 return Err(Error::Package("entry length mismatch"));
             }
             match name.as_str() {
-                "mimetype" if buf == MIME => (),
-                "mimetype" => return Err(Error::Package("wrong mimetype")),
+                "mimetype" => (),
                 MANIFEST => xml = Some(buf),
-                SIGNATURE => signature = Some(buf),
-                _ if payload.is_none() => payload = Some((name, buf)),
-                _ => return Err(Error::Package("unsigned entry")),
+                n if n == sig_name => signature = Some(buf),
+                _ => {
+                    remaining -= buf.len();
+                    payload.push((name, buf));
+                }
             }
         }
-        let (name, data) = payload.ok_or(Error::Package("missing payload"))?;
-        Self::assemble(
-            &name,
-            data,
-            xml.ok_or(Error::Package("missing manifest"))?,
-            signature.ok_or(Error::Package("missing signature"))?,
-        )
+        let signature = signature.ok_or(Error::Package("missing signature"))?;
+        if simple {
+            if payload.len() != 1 {
+                return Err(Error::Package("expected one payload"));
+            }
+            let (name, data) = payload.pop().ok_or(Error::Unsupported)?;
+            Self::assemble_simple(&name, data, signature)
+        } else {
+            Self::assemble_many(
+                payload,
+                xml.ok_or(Error::Package("missing manifest"))?,
+                signature,
+            )
+        }
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in [
-            ("mimetype", MIME),
-            (self.name(), self.document()),
-            (SIGNATURE, self.signature()),
-            (MANIFEST, self.manifest()),
-        ] {
+        let mut files = vec![("mimetype", if self.is_simple() { SIMPLE } else { MIME })];
+        files.extend(
+            self.docs
+                .iter()
+                .map(|d| (d.name.as_str(), d.data.as_slice())),
+        );
+        files.push((
+            if self.is_simple() {
+                SIMPLE_SIG
+            } else {
+                SIGNATURE
+            },
+            self.signature(),
+        ));
+        if let Some(xml) = &self.xml {
+            files.push((MANIFEST, xml.as_slice()));
+        }
+        for (name, bytes) in files {
             let method = if name == "mimetype" {
                 CompressionMethod::Stored
             } else {
@@ -285,4 +476,11 @@ pub(crate) fn verify_attached(signature: &[u8]) -> Result<(VerifiedContent, Evid
         return Err(Error::Trust("input size limit"));
     }
     Ok((verified, material))
+}
+
+pub(crate) fn cms_attached(bytes: &[u8]) -> Result<bool> {
+    Ok(evidence::parse_cms_envelope(bytes)?
+        .encap_content_info
+        .econtent
+        .is_some())
 }

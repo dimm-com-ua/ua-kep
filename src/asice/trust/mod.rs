@@ -222,7 +222,7 @@ impl TrustStore {
         ctx.collect = true;
         ctx.validate(p.signer())?;
         let signature = evidence::extend_with_crls(&p.signature, ctx.material, &ctx.crls)?;
-        let result = Package::assemble(&p.name, p.data.clone(), p.xml.clone(), signature)?;
+        let result = p.replace_signature(signature)?;
         self.validate(&result, &[])?;
         Ok(result)
     }

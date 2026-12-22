@@ -28,6 +28,8 @@ pub enum Format {
     AttachedCms,
     DetachedCms,
     AsicE,
+    AsicS,
+    Unknown,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +42,9 @@ pub enum Issue {
     TrustNotEstablished,
     Revoked,
     InputTooLarge,
+    MissingOriginal,
+    DocumentMismatch,
+    AmbiguousOriginal,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -108,6 +113,45 @@ fn hex(bytes: &[u8]) -> String {
 fn fingerprint(cert: &Certificate) -> crate::Result<String> {
     Ok(hex(&Sha256::digest(cert.to_der()?)))
 }
+const MAX_INPUT: usize = 68 * 1024 * 1024;
+impl Format {
+    /// Identify the container only. This does not verify signatures or trust.
+    pub fn detect(input: &[u8]) -> Self {
+        Self::classify(input)
+            .map(|(f, _)| f)
+            .unwrap_or(Self::Unknown)
+    }
+    fn classify(input: &[u8]) -> crate::Result<(Self, std::borrow::Cow<'_, [u8]>)> {
+        #[cfg(feature = "asice")]
+        if input.starts_with(b"PK\x03\x04") {
+            return Ok((
+                if crate::asice::Package::detect(input)? {
+                    Self::AsicS
+                } else {
+                    Self::AsicE
+                },
+                input.into(),
+            ));
+        }
+        if input.len() > MAX_INPUT {
+            return Err(Error::Unsupported);
+        }
+        let der = crate::cms_bytes(input)?;
+        let attached =
+            crate::parse_signed_der(&der).map(|s| s.encap_content_info.econtent.is_some());
+        #[cfg(feature = "asice")]
+        let attached = attached.or_else(|_| crate::asice::cms_attached(&der));
+        Ok((
+            if attached? {
+                Self::AttachedCms
+            } else {
+                Self::DetachedCms
+            },
+            der,
+        ))
+    }
+}
+
 impl VerificationReport {
     fn empty(format: Format) -> Self {
         Self {
@@ -329,36 +373,162 @@ impl VerificationReport {
         }
         r.trust(store.validate_lta(signature, original, statuses))
     }
-    /// Explicit trust policy. An X-L failure is never retried under the common LT policy.
+    /// Detect the format and check integrity. For detached CMS supply the exact original.
+    pub fn auto(input: &[u8], original: Option<&[u8]>) -> Self {
+        #[cfg(feature = "asice")]
+        {
+            Self::auto_with_policy(input, original, AsicPolicy::Integrity)
+        }
+        #[cfg(not(feature = "asice"))]
+        {
+            Self::auto_inner(input, original)
+        }
+    }
+
     #[cfg(feature = "asice")]
-    pub fn asice(bytes: &[u8], policy: AsicPolicy<'_>) -> Self {
-        use crate::asice::{Package, verify_detached};
-        let mut report = Self::empty(Format::AsicE);
-        report.policy = match &policy {
-            AsicPolicy::Integrity => Policy::Integrity,
-            AsicPolicy::Lt(_) => Policy::Lt,
-            AsicPolicy::Xl(_) => Policy::Xl,
-            AsicPolicy::Lta(..) => Policy::Lta,
-        };
-        let p = match Package::read(bytes) {
-            Ok(p) => p,
+    pub fn auto_with_policy(
+        input: &[u8],
+        original: Option<&[u8]>,
+        policy: VerificationPolicy<'_>,
+    ) -> Self {
+        Self::auto_inner(input, original, policy)
+    }
+
+    fn auto_inner(
+        input: &[u8],
+        original: Option<&[u8]>,
+        #[cfg(feature = "asice")] policy: AsicPolicy<'_>,
+    ) -> Self {
+        let mut report = Self::empty(Format::Unknown);
+        #[cfg(feature = "asice")]
+        {
+            report.policy = policy.kind();
+        }
+        if input.len() > MAX_INPUT + 128 * 1024
+            || (!input.starts_with(b"PK\x03\x04") && input.len() > MAX_INPUT)
+            || original.is_some_and(|o| o.len() > 64 * 1024 * 1024)
+        {
+            report.issues.push(Issue::InputTooLarge);
+            return report;
+        }
+        let (format, bytes) = match Format::classify(input) {
+            Ok(v) => v,
             Err(e) => return report.fail(e),
         };
-        if let Err(e) = verify_detached(p.manifest(), p.signature())
-            .and_then(|v| report.record(&v, Some(p.name()), p.document()))
-        {
-            return report.fail(e);
+        report.format = format;
+        #[cfg(feature = "asice")]
+        if matches!(format, Format::AsicE | Format::AsicS) {
+            return report.archive(&bytes, original, policy, false);
+        }
+        let detached = if format == Format::DetachedCms {
+            if original.is_none() {
+                report.issues.push(Issue::MissingOriginal);
+                return report;
+            }
+            original
+        } else {
+            None
+        };
+        #[cfg(feature = "asice")]
+        if matches!(policy, AsicPolicy::Xl(_)) {
+            return report.fail(Error::Unsupported);
+        }
+        let mut checked = Self::cms(&bytes, detached);
+        checked.policy = report.policy;
+        if checked.integrity != Status::Valid {
+            return checked;
+        }
+        if format == Format::AttachedCms && !checked.matches_original(original) {
+            return checked;
+        }
+        #[cfg(feature = "asice")]
+        return match policy {
+            AsicPolicy::Integrity => checked,
+            AsicPolicy::Lt(store) => checked.trust(match detached {
+                Some(d) => store.validate_detached(d, &bytes, &[]),
+                None => store.validate_attached(&bytes, &[]),
+            }),
+            AsicPolicy::Lta(store, statuses) => {
+                checked.trust(store.validate_lta(&bytes, detached, statuses))
+            }
+            AsicPolicy::Xl(_) => checked.fail(Error::Unsupported),
+        };
+        #[cfg(not(feature = "asice"))]
+        checked
+    }
+
+    fn matches_original(&mut self, original: Option<&[u8]>) -> bool {
+        let Some(data) = original else { return true };
+        let [doc] = self.documents.as_slice() else {
+            self.integrity = Status::Indeterminate;
+            self.issues = vec![Issue::AmbiguousOriginal];
+            return false;
+        };
+        if data.len() != doc.size || hex(&Sha256::digest(data)) != doc.sha256 {
+            self.status = Status::Invalid;
+            self.integrity = Status::Invalid;
+            self.issues = vec![Issue::DocumentMismatch];
+            return false;
+        }
+        true
+    }
+
+    /// Explicit ASiC-E verification, including multi-document manifests.
+    #[cfg(feature = "asice")]
+    pub fn asice(bytes: &[u8], policy: AsicPolicy<'_>) -> Self {
+        let mut report = Self::empty(Format::AsicE);
+        report.policy = policy.kind();
+        report.archive(bytes, None, policy, true)
+    }
+    #[cfg(feature = "asice")]
+    fn archive(
+        mut self,
+        bytes: &[u8],
+        original: Option<&[u8]>,
+        policy: AsicPolicy<'_>,
+        require_e: bool,
+    ) -> Self {
+        use crate::asice::Package;
+        let p = match Package::read_any(bytes) {
+            Ok(p) => p,
+            Err(e) => return self.fail(e),
+        };
+        if require_e && p.is_simple() {
+            return self.fail(Error::Unsupported);
+        }
+        if let Err(e) = self.record_signer(p.signer(), p.digest, &p.signature_oid) {
+            return self.fail(e);
+        }
+        for doc in p.documents() {
+            self.record_document(Some(&doc.name), &doc.data)
+        }
+        self.integrity = Status::Valid;
+        if !self.matches_original(original) {
+            return self;
         }
         match policy {
             AsicPolicy::Integrity => {
-                report.issues.push(Issue::MissingTrustStore);
-                report
+                self.issues.push(Issue::MissingTrustStore);
+                self
             }
-            AsicPolicy::Lt(s) => report.trust(s.validate(&p, &[])),
-            AsicPolicy::Xl(s) => report.trust(s.validate_xl(&p)),
+            AsicPolicy::Lt(s) => self.trust(s.validate(&p, &[])),
+            AsicPolicy::Xl(s) => self.trust(s.validate_xl(&p)),
             AsicPolicy::Lta(s, statuses) => {
-                report.trust(s.validate_lta(p.signature(), Some(p.manifest()), statuses))
+                self.trust(s.validate_lta(p.signature(), Some(p.signed_bytes()), statuses))
             }
+        }
+    }
+}
+#[cfg(feature = "asice")]
+pub use AsicPolicy as VerificationPolicy;
+#[cfg(feature = "asice")]
+impl AsicPolicy<'_> {
+    fn kind(&self) -> Policy {
+        match self {
+            Self::Integrity => Policy::Integrity,
+            Self::Lt(_) => Policy::Lt,
+            Self::Xl(_) => Policy::Xl,
+            Self::Lta(..) => Policy::Lta,
         }
     }
 }

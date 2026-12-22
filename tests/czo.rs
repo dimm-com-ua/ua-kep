@@ -27,7 +27,7 @@ fn official_czo_cades() {
                 PureRust::verify_embedded(&bytes, None).unwrap_or_else(|e| panic!("{path}: {e}"));
             assert_eq!(checked.content, b"Test\r\n");
             assert_eq!(checked.digest, hash);
-            let report = VerificationReport::cms(&bytes, None);
+            let report = VerificationReport::auto(&bytes, None);
             assert_eq!(report.integrity, Status::Valid);
             assert_eq!(report.signers[0].digest, hash);
             assert_eq!(report.status, Status::Indeterminate);
@@ -35,7 +35,7 @@ fn official_czo_cades() {
             let pos = bytes.windows(6).position(|s| s == b"Test\r\n").unwrap();
             bytes[pos] ^= 1;
             assert_eq!(
-                VerificationReport::cms(&bytes, None).integrity,
+                VerificationReport::auto(&bytes, None).integrity,
                 Status::Invalid,
                 "{path}"
             );

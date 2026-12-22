@@ -59,3 +59,92 @@ fn rejects_tampering_and_unexpected_names() {
     archive.truncate(archive.len() - 20);
     assert!(Package::read(&archive).is_err());
 }
+
+#[test]
+fn extended_archives() {
+    use ua_kep::{
+        asice::Document,
+        report::{Format, Issue, Status, VerificationReport},
+    };
+    let signer = PureRust::signer(
+        Certificate::from_der(include_bytes!("data/test.cer")).unwrap(),
+        include_bytes!("data/test-only.pk8"),
+    )
+    .unwrap();
+    let doc = |name: &str, data: &str| Document {
+        name: name.into(),
+        mime: "text/plain".into(),
+        data: data.as_bytes().to_vec(),
+    };
+    let p = Package::sign_many(vec![doc("b.txt", "two"), doc("a.txt", "one")], &signer).unwrap();
+    let bytes = p.to_bytes().unwrap();
+    assert_eq!(Format::detect(&bytes), Format::AsicE);
+    assert!(Package::read(&bytes).is_err());
+    let q = Package::read_any(&bytes).unwrap();
+    assert_eq!(q.documents()[1].data, b"one");
+    let r = VerificationReport::auto(&bytes, None);
+    assert_eq!(r.integrity, Status::Valid);
+    assert_eq!(r.documents.len(), 2);
+    assert_eq!(r.documents[0].name.as_deref(), Some("b.txt"));
+    assert_eq!(
+        VerificationReport::auto(&bytes, Some(b"two")).issues,
+        [Issue::AmbiguousOriginal]
+    );
+    let files = || {
+        vec![
+            ("a.txt".to_string(), b"one".to_vec()),
+            ("b.txt".to_string(), b"two".to_vec()),
+        ]
+    };
+    let rebuild = |v| Package::assemble_many(v, q.manifest().to_vec(), q.signature().to_vec());
+    assert_eq!(rebuild(files()).unwrap().name(), "b.txt");
+    let mut bad = files();
+    bad[0].1.push(1);
+    assert!(rebuild(bad).is_err());
+    let mut extra = files();
+    extra.push(("extra".into(), vec![]));
+    assert!(rebuild(extra).is_err());
+    assert!(rebuild(files()[..1].to_vec()).is_err());
+    assert!(Package::sign_many(vec![doc("a", ""), doc("A", "")], &signer).is_err());
+    assert!(Package::sign_many(vec![doc("a", ""); 33], &signer).is_err());
+    let simple = Package::sign_simple("a.txt", b"hello".to_vec(), &signer).unwrap();
+    let bytes = simple.to_bytes().unwrap();
+    assert_eq!(Format::detect(&bytes), Format::AsicS);
+    assert!(Package::read(&bytes).is_err());
+    let q = Package::read_any(&bytes).unwrap();
+    assert!(q.is_simple());
+    assert_eq!(q.document(), b"hello");
+    assert!(Package::assemble_simple("a.txt", b"bad".to_vec(), q.signature().to_vec()).is_err());
+    let r = VerificationReport::auto(&bytes, Some(b"hello"));
+    assert_eq!(r.integrity, Status::Valid);
+    assert_eq!(r.format, Format::AsicS);
+    assert_eq!(
+        VerificationReport::auto(&bytes, Some(b"wrong")).issues,
+        [Issue::DocumentMismatch]
+    );
+}
+
+#[test]
+fn simple_without_mimetype_with_openssl_cms() {
+    use std::io::{Cursor, Write};
+    use ua_kep::report::{Format, Status, VerificationReport};
+    for extra in [false, true] {
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("message.bin", opts).unwrap();
+        w.write_all(include_bytes!("data/message.bin")).unwrap();
+        w.start_file("META-INF/signature.p7s", opts).unwrap();
+        w.write_all(include_bytes!("data/openssl.p7s")).unwrap();
+        if extra {
+            w.start_file("unsigned.txt", opts).unwrap();
+        }
+        let archive = w.finish().unwrap().into_inner();
+        let report = VerificationReport::auto(&archive, None);
+        if extra {
+            assert_ne!(report.integrity, Status::Valid)
+        } else {
+            assert_eq!(report.format, Format::AsicS);
+            assert_eq!(report.integrity, Status::Valid);
+        }
+    }
+}

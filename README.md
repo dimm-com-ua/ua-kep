@@ -1,13 +1,47 @@
 # ua-kep
 
-Rust tools for signing and verifying Ukrainian electronic documents. Read an attached CMS signature, verify a detached `.p7s` against a document, or create and inspect a single-document ASiC-E archive.
+Rust tools for signing and verifying Ukrainian electronic documents. Read an attached CMS signature, verify a detached `.p7s` against a document, or create and inspect multi-document ASiC-E and single-document ASiC-S archives.
 
 **Experimental.** A successful integrity check means the signature matches the bytes and the public key. Use a trusted certificate or validate the certificate path separately. The library makes no determination of legal qualification or signing authority.
 
 ```toml
 [dependencies]
-ua-kep = "0.6.2"
+ua-kep = "0.7.0"
 ```
+
+## Automatic format detection and verification
+
+Version 0.7 adds a single entry point for attached and detached CMS (DER,
+Base64 or PEM with a CMS or PKCS7 label), ASiC-E and ASiC-S. Detection uses
+the contents. No filename or extension is needed.
+
+```rust
+use ua_kep::report::{VerificationReport, VerificationPolicy};
+use ua_kep::asice::trust::TrustStore;
+
+fn verify(input: &[u8], original: Option<&[u8]>, store: &TrustStore) -> VerificationReport {
+    VerificationReport::auto_with_policy(input, original, VerificationPolicy::Lt(store))
+}
+```
+
+Use `Format::detect(input)` for an untrusted format hint. For integrity only,
+call `VerificationReport::auto(input, original)`. Overall status stays
+indeterminate until the selected trust checks pass. The default `asice`
+feature enables both archive formats and offline policy selection. CMS
+integrity checks also work with just `pure-rust`.
+
+- Pass `Some(document)` for detached CMS, even for an empty document.
+  Omitting it yields `Issue::MissingOriginal`.
+- For attached CMS or a single archived document, pass `None` or supply the
+  expected original for a size and SHA-256 comparison. A mismatch is invalid.
+- For multi-document ASiC-E, pass `None` and inspect every entry in
+  `report.documents`. A single expected file yields `Issue::AmbiguousOriginal`.
+- Use `Lt` for common evidence checks, `Lta` for archive timestamp checks
+  or `Xl` for the supported ASiC X-L profile. Standalone CMS under `Xl`
+  returns unsupported. The verifier never retries with a weaker policy.
+
+When upgrading, update exhaustive matches for the new `Format` and `Issue`
+variants. The original format-specific methods remain available.
 
 ## Diia.Signature and Diia.Sharing callbacks
 
@@ -291,9 +325,49 @@ fn read(bytes: &[u8]) -> ua_kep::Result<Vec<u8>> {
 }
 ```
 
-The archive contains exactly four entries. The first is an uncompressed `mimetype`, followed by the document and two metadata files, `META-INF/ASiCManifest001.xml` and `META-INF/signature001.p7s`. The signature covers the original XML bytes. Reading also checks the document reference and SHA-256 digest. Processing stays in memory and requires no network.
+This single-document archive contains exactly four entries. The first is an uncompressed `mimetype`, followed by the document and two metadata files, `META-INF/ASiCManifest001.xml` and `META-INF/signature001.p7s`. The signature covers the original XML bytes. Reading also checks the document reference and SHA-256 digest. Processing stays in memory and requires no network.
 
 Use a flat ASCII filename containing letters, digits or `_-.~`, without a leading dot. Store and Deflate are supported. Limits are 64 MiB for the document, 64 KiB for the manifest and 4 MiB for CMS. For an external signer, sign the exact output of `asice::manifest` and call `Package::assemble(name, data, xml, signature_der)`.
+
+### Multiple documents and ASiC-S
+
+```rust
+use ua_kep::{Provider, asice::{Document, Package}};
+
+fn create_pair(signer: &dyn Provider) -> ua_kep::Result<Vec<u8>> {
+    let files = vec![
+        Document { name: "a.txt".into(), mime: "text/plain".into(), data: b"one".to_vec() },
+        Document { name: "b.txt".into(), mime: "text/plain".into(), data: b"two".to_vec() },
+    ];
+    Package::sign_many(files, signer)?.to_bytes()
+}
+
+fn create_simple(signer: &dyn Provider, data: Vec<u8>) -> ua_kep::Result<Vec<u8>> {
+    Package::sign_simple("payload.bin", data, signer)?.to_bytes()
+}
+```
+
+Use `Package::read_any(bytes)` for either archive type. Iterate over
+`documents()` to get all payloads in manifest order. The legacy accessors
+`name()`, `mime_type()` and `document()` return the first item only.
+`Package::read` remains restricted to single-document ASiC-E.
+
+ASiC-E supports 1 to 32 flat files with a combined size of up to 64 MiB.
+One detached CMS signs the original manifest. Each file must appear exactly
+once with a matching SHA-256 digest. External signers can use
+`manifest_many` and `Package::assemble_many`.
+
+ASiC-S uses one payload and `META-INF/signature.p7s`. Supply an existing
+detached DER signature through `Package::assemble_simple`. The writer includes
+an uncompressed `mimetype`. The reader also accepts the two-entry layout
+without it. The signature covers only the file bytes. Treat the archive
+filename as untrusted. The reported media type defaults to
+`application/octet-stream`. Use `signed_bytes()` for the exact CMS input.
+
+These profiles implement a subset of [ETSI EN 319 162-1](https://www.etsi.org/deliver/etsi_en/319100_319199/31916201/01.01.01_60/en_31916201v010101p.pdf).
+The archive tests use synthetic documents, including an OpenSSL signature.
+Multiple signature files, encrypted entries, XML signatures and nested paths
+are outside this release.
 
 ## Configure trust
 
@@ -409,6 +483,15 @@ The ignored integration test expects `UA_KEP_BRIDGE`, `UA_KEP_DOCUMENT` and `UA_
 ```sh
 cargo test --features iit --test iit -- --ignored
 ```
+
+## Roadmap
+
+- 0.7.0 — Automatic CMS and ASiC verification, multi-document ASiC-E and ASiC-S.
+- 0.8.0 — PAdES and XAdES.
+- 0.9.0 — PKCS#11, hardware security modules and remote providers.
+- 1.0.0 — Stable API, security audit and confirmed interoperability.
+
+Future milestones are plans. The current release is experimental.
 
 ## License
 

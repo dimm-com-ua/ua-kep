@@ -35,3 +35,58 @@ fn asice_reports_document_not_manifest() {
     assert_eq!(r.documents[0].name.as_deref(), Some("a.txt"));
     assert_eq!(r.status, Status::Indeterminate);
 }
+
+#[test]
+fn detect_cms_without_relying_on_original() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ua_kep::{Certificate, Decode, Provider, PureRust, report::Issue};
+    let signer = PureRust::signer(
+        Certificate::from_der(include_bytes!("data/test.cer")).unwrap(),
+        include_bytes!("data/test-only.pk8"),
+    )
+    .unwrap();
+    for doc in [b"".as_slice(), b"payload"] {
+        for attached in [true, false] {
+            let der = if attached {
+                signer.sign_attached(doc)
+            } else {
+                signer.sign_detached(doc)
+            }
+            .unwrap();
+            let pem = der::pem::encode_string("CMS", der::pem::LineEnding::LF, &der).unwrap();
+            for raw in [&der[..], STANDARD.encode(&der).as_bytes(), pem.as_bytes()] {
+                let format = if attached {
+                    Format::AttachedCms
+                } else {
+                    Format::DetachedCms
+                };
+                assert_eq!(Format::detect(raw), format);
+                let r = VerificationReport::auto(raw, Some(doc));
+                assert_eq!(r.format, format);
+                assert_eq!(r.integrity, Status::Valid);
+                assert_eq!(r.status, Status::Indeterminate);
+                let missing = VerificationReport::auto(raw, None);
+                if attached {
+                    assert_eq!(missing.integrity, Status::Valid)
+                } else {
+                    assert_eq!(missing.issues, [Issue::MissingOriginal]);
+                }
+                assert_eq!(
+                    VerificationReport::auto(raw, Some(b"changed")).status,
+                    Status::Invalid
+                );
+            }
+        }
+    }
+    for raw in [
+        b"".as_slice(),
+        b"PK\x03\x04bad",
+        b"junk",
+        include_bytes!("data/test.cer"),
+        include_bytes!("data/multi/multi-sharing.zip"),
+    ] {
+        let r = VerificationReport::auto(raw, None);
+        assert_eq!(r.format, Format::Unknown);
+        assert_ne!(r.integrity, Status::Valid);
+    }
+}

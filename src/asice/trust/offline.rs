@@ -74,6 +74,26 @@ fn offline_trust_evidence() {
     let store = store();
     let sig = evidence::extend(fixture!("original.p7s"), evidence_set()).unwrap();
     let attached = evidence::attached_fixture(&sig, DOC).unwrap();
+    use crate::report::{Policy, VerificationPolicy};
+    let package = Package::assemble_simple("sample.bin", DOC.to_vec(), sig.clone())
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    for raw in [
+        &attached,
+        &sig,
+        &package,
+        &STANDARD.encode(&sig).into_bytes(),
+    ] {
+        let result =
+            VerificationReport::auto_with_policy(raw, Some(DOC), VerificationPolicy::Lt(&store));
+        assert_eq!(result.policy, Policy::Lt);
+        assert_eq!(result.status, Status::Valid);
+        let strict =
+            VerificationReport::auto_with_policy(raw, Some(DOC), VerificationPolicy::Xl(&store));
+        assert_eq!(strict.policy, Policy::Xl);
+        assert_ne!(strict.status, Status::Valid);
+    }
     assert_eq!(
         VerificationReport::attached(&attached, &store).trust,
         Status::Valid

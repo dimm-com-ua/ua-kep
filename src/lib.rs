@@ -97,10 +97,21 @@ fn parse_cms(signature: &[u8]) -> Result<SignedData> {
     Ok(signed)
 }
 fn parse_signed_data(signature: &[u8]) -> Result<SignedData> {
+    parse_signed_der(&cms_bytes(signature)?)
+}
+
+fn cms_bytes(signature: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
     use base64::Engine;
+    if signature.starts_with(b"-----BEGIN ") {
+        let (label, data) = der::pem::decode_vec(signature).map_err(|_| Error::Unsupported)?;
+        if !matches!(label, "CMS" | "PKCS7") {
+            return Err(Error::Unsupported);
+        }
+        return Ok(data.into());
+    }
     let decoded;
-    let der = if signature.first() == Some(&0x30) {
-        signature
+    if signature.first() == Some(&0x30) {
+        Ok(signature.into())
     } else {
         let encoded: Vec<_> = signature
             .iter()
@@ -110,8 +121,10 @@ fn parse_signed_data(signature: &[u8]) -> Result<SignedData> {
         decoded = base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .map_err(|_| Error::Unsupported)?;
-        &decoded
-    };
+        Ok(decoded.into())
+    }
+}
+fn parse_signed_der(der: &[u8]) -> Result<SignedData> {
     let container = ContentInfo::from_der(der)?;
     if container.content_type != SIGNED_DATA {
         return Err(Error::Unsupported);

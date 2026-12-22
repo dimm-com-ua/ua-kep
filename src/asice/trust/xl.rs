@@ -174,7 +174,7 @@ impl TrustStore {
             content: Any::encode_from(&cms)?,
         }
         .to_der()?;
-        let result = Package::assemble(&p.name, p.data.clone(), p.xml.clone(), signature)?;
+        let result = p.replace_signature(signature)?;
         self.validate_xl(&result)?;
         Ok(result)
     }

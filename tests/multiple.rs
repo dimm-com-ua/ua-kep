@@ -39,7 +39,7 @@ fn sequential() {
         let checked = PureRust::check_signatures(&last, original).unwrap();
         checked.require_valid().unwrap();
         assert_eq!(checked.content, DOC);
-        let report = VerificationReport::cms(&last, original);
+        let report = VerificationReport::auto(&last, original);
         assert_eq!(report.integrity, Status::Valid);
         assert_eq!(report.signers.len(), 3);
         assert_eq!(report.documents.len(), 1);
