@@ -1,3 +1,4 @@
+pub mod external;
 pub(crate) mod multiple;
 pub(crate) mod rsa_cms;
 use super::*;
@@ -148,6 +149,7 @@ fn attributes(
 }
 
 enum PrivateKey {
+    External(external::ExternalKey),
     P256(SigningKey),
     P384(p384::ecdsa::SigningKey),
     P521(p521::ecdsa::SigningKey),
@@ -287,6 +289,7 @@ impl PureRust {
     fn sign_info(&self, data: &[u8], manifest: bool, counter: bool) -> Result<SignerInfo> {
         let key = self.key.as_ref().ok_or(Error::NoKey)?;
         let hash = match key {
+            PrivateKey::External(k) => k.algorithm.digest(),
             PrivateKey::P256(_) => DigestAlgorithm::Sha256,
             PrivateKey::P384(_) => DigestAlgorithm::Sha384,
             PrivateKey::P521(_) => DigestAlgorithm::Sha512,
@@ -301,6 +304,7 @@ impl PureRust {
             (!counter).then_some(DATA),
         )?;
         let signature_algorithm = match key {
+            PrivateKey::External(k) => k.algorithm.identifier()?,
             PrivateKey::P256(_) => algorithm(ECDSA),
             PrivateKey::P384(_) => algorithm(ECDSA384),
             PrivateKey::P521(_) => algorithm(ECDSA512),
@@ -337,6 +341,7 @@ impl PureRust {
         }
         let bytes = attrs.to_der()?;
         let signature = match key {
+            PrivateKey::External(k) => k.sign_checked(&self.public, &bytes, false)?,
             PrivateKey::P256(key) => {
                 let sig: Signature = key.try_sign(&bytes).map_err(|_| Error::Key)?;
                 sig.to_der().as_bytes().to_vec()

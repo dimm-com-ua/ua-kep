@@ -13,3 +13,28 @@ jobs:
       - run: cargo test --locked --features dstu-sign --test dstu detached_round_trip
       - run: cargo test --locked --test algorithms openssl_verifies -- --ignored
       - run: sh tests/interop.sh
+  external-signers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y softhsm2
+      - run: cargo test --locked --features pkcs11,remote --lib remote::tests
+      - run: cargo test --locked --features pkcs11,remote --test external
+      - name: Exercise an isolated software token
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          mkdir "$dir/tokens"
+          export SOFTHSM2_CONF="$dir/softhsm.conf"
+          printf 'directories.tokendir = %s/tokens\n' "$dir" > "$SOFTHSM2_CONF"
+          export UA_KEP_TEST_SOFTHSM="$(dpkg -L libsofthsm2 | grep '/libsofthsm2.so$' | head -1)"
+          test -f "$UA_KEP_TEST_SOFTHSM"
+          softhsm2-util --init-token --free --label ua-kep-fixture --so-pin 12345678 --pin 123456
+          openssl pkey -inform DER -in tests/data/test-only.pk8 -out "$dir/ec.pem"
+          openssl pkcs12 -in tests/data/v3/rsa.p12 -passin pass:example -nodes -nocerts | openssl pkey -out "$dir/rsa.pem"
+          softhsm2-util --import "$dir/ec.pem" --token ua-kep-fixture --label ec --id 01 --pin 123456
+          softhsm2-util --import "$dir/rsa.pem" --token ua-kep-fixture --label rsa --id 02 --pin 123456
+          cargo test --locked --features pkcs11,remote --test external -- --ignored --exact softhsm

@@ -82,6 +82,14 @@ pub fn sign(data: &[u8], signer: &PureRust) -> Result<Vec<u8>> {
     );
     let key = signer.key.as_ref().ok_or(Error::NoKey)?;
     let method = match key {
+        PrivateKey::External(k) => match k.algorithm {
+            SigningAlgorithm::EcdsaP256 => EC256,
+            SigningAlgorithm::EcdsaP384 => EC384,
+            SigningAlgorithm::EcdsaP521 => EC512,
+            SigningAlgorithm::RsaPkcs1Sha256 => RSA,
+            SigningAlgorithm::RsaPssSha256 => PSS,
+            _ => return Err(Error::Unsupported),
+        },
         PrivateKey::P256(_) => EC256,
         PrivateKey::P384(_) => EC384,
         PrivateKey::P521(_) => EC512,
@@ -97,6 +105,7 @@ pub fn sign(data: &[u8], signer: &PureRust) -> Result<Vec<u8>> {
     let si = info(data, &props, method);
     let b = si.as_bytes();
     let sig = match key {
+        PrivateKey::External(k) => k.sign_checked(&signer.public, b, true)?,
         PrivateKey::P256(k) => Signer::<Signature>::try_sign(k, b)
             .map_err(|_| Error::Key)?
             .to_bytes()

@@ -21,6 +21,12 @@ pub mod iit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("external signing provider failed")]
+    ExternalProvider,
+    #[error("external signing authorization failed")]
+    Authorization,
+    #[error("expected exactly one matching token or key")]
+    KeySelection,
     #[cfg(feature = "keys")]
     #[error("invalid encrypted packet, key or signature")]
     InvalidPacket,
@@ -163,3 +169,10 @@ fn checked_zip(bytes: &[u8], limit: usize) -> Result<zip::ZipArchive<std::io::Cu
 pub mod pades;
 #[cfg(feature = "xades")]
 pub use pure::xades;
+
+#[cfg(feature = "pure-rust")]
+pub use pure::external::{DigestSigner, SigningAlgorithm};
+#[cfg(feature = "pkcs11")]
+pub mod pkcs11;
+#[cfg(feature = "remote")]
+pub mod remote;

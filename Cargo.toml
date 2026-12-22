@@ -1,6 +1,6 @@
 [package]
 name = "ua-kep"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
@@ -8,6 +8,8 @@ exclude = [".samples/**", ".DS_Store"]
 description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E/S, PAdES, XAdES, RSA, ECDSA and DSTU 4145 verification"
 
 [features]
+pkcs11 = ["pure-rust", "dep:cryptoki"]
+remote = ["pure-rust", "dep:serde_json", "dep:ureq", "dep:zeroize"]
 default = ["pure-rust", "asice", "keys", "multi-sharing", "pades", "xades"]
 pades = ["pure-rust", "dep:lopdf"]
 xades = ["pure-rust", "dep:roxmltree"]
@@ -20,6 +22,7 @@ dstu-sign = ["pure-rust", "dep:zeroize"]
 iit = ["dep:libloading"]
 
 [dependencies]
+cryptoki = { version = "0.12", optional = true }
 lopdf = { version = "0.38", default-features = false, optional = true }
 p384 = { version = "0.13.1", optional = true, features = ["ecdsa"] }
 p521 = { version = "0.13.3", optional = true, features = ["ecdsa", "pkcs8"] }

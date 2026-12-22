@@ -6,8 +6,103 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "0.8.0"
+ua-kep = "0.9.0"
 ```
+
+## External signing in 0.9
+
+Enable the adapters your application uses. The default build does not load
+a PKCS#11 module or contact a signing service.
+
+```toml
+[dependencies]
+ua-kep = { version = "0.9.0", features = ["pkcs11", "remote"] }
+```
+
+Both adapters return a `PureRust` value that implements `Provider`. The
+library builds CMS signed attributes or XML SignedInfo locally, requests
+a signature of their digest, then verifies the returned signature against
+the supplied certificate. An incorrect result fails the operation. There is
+no automatic retry or fallback to another signing key. Authenticate the
+certificate and its association with the intended signer independently.
+
+Use the same signer for detached and attached CMS, ASiC-E/S, PAdES and the
+supported XAdES profiles. The external operations are synchronous. Run them
+outside async executor threads. A timeout can leave the remote operation
+outcome unknown. Reconcile it before resubmitting.
+
+### PKCS#11 tokens and HSMs
+
+Use the [cryptoki](https://docs.rs/cryptoki/0.12.1/cryptoki/) re-export to load
+a trusted native module from a deployment-controlled absolute path. Initialize
+it once per application. Keep it loaded through worker shutdown because native
+libraries can register thread-local destructors. Drop every signer and session
+before calling `finalize` on the application-owned context.
+
+```rust
+use ua_kep::{Certificate, Provider, SigningAlgorithm, pkcs11};
+use pkcs11::cryptoki::{context::Pkcs11, types::AuthPin};
+
+fn sign_on_token(module: &Pkcs11, pin: &AuthPin, cert: Certificate,
+                 document: &[u8]) -> ua_kep::Result<Vec<u8>> {
+    let signer = pkcs11::login(module, "Signing token", Some("000123"),
+        pin, &[0x01], cert, SigningAlgorithm::EcdsaP256)?;
+    signer.sign_detached(document)
+}
+```
+
+The caller supplies the PIN. The adapter opens a read-only session and makes
+one login attempt. Select the token by exact label and optional serial number.
+Supply the raw bytes of CKA_ID. Selection requires exactly one matching token
+and one persistent private signing key of the expected type. If your application
+manages token-wide authentication, use `pkcs11::from_session` with an already
+authenticated session. Signing operations on a given session are serialized.
+
+Supported mechanisms are CKM_ECDSA for P-256/384/521, CKM_RSA_PKCS for
+SHA-256 and CKM_RSA_PKCS_PSS with SHA-256, MGF1-SHA256 and a 32-byte salt.
+The adapter never requests the private key value. Device provisioning,
+non-exportability and key access policy are managed on the token.
+
+### Remote signing
+
+`remote::csc_v1` implements a single-digest subset of
+[CSC v1 signatures/signHash](https://cloudsignatureconsortium.org/wp-content/uploads/2020/01/CSC_API_V1_1.0.4.0.pdf).
+Configure the full trusted HTTPS endpoint and credential ID. Obtain the bearer
+token and any required signature activation data (SAD) in the callback. It
+receives the algorithm and exact digest for each operation. OAuth, user
+consent and credential authorization are managed by the application.
+
+```rust
+use ua_kep::{Certificate, PureRust, SigningAlgorithm, remote};
+
+fn connect(cert: Certificate, credential_id: &str,
+           authorize: impl Fn(SigningAlgorithm, &[u8]) -> ua_kep::Result<remote::Authorization>
+                      + Send + Sync + 'static) -> ua_kep::Result<PureRust> {
+    remote::csc_v1("https://sign.example.org/csc/v1/signatures/signHash",
+                   credential_id, cert, SigningAlgorithm::EcdsaP256, authorize)
+}
+```
+
+Build `remote::Authorization` from owned strings with
+`remote::Authorization { bearer: token.into(), sad: activation.map(Into::into) }`
+where `activation` is an `Option<String>`. Never log tokens, PINs or SAD.
+The client uses HTTPS, disables redirects and proxies, limits replies to 16 KiB
+and sets a 30-second request timeout. It accepts one Base64 signature, either
+DER ECDSA P-256/384/521 or RSA PKCS#1 v1.5 with SHA-256.
+
+### Other providers
+
+Implement `DigestSigner` and pass it to `PureRust::external_signer` with a
+certificate and `SigningAlgorithm`. Sign the precomputed digest without
+hashing it again. Return fixed-width big-endian r || s for ECDSA, the full RSA
+signature for RSA or fixed-width little-endian r || s for the supported DSTU
+profiles. Vendor-specific DSTU mechanisms need a custom adapter. XML signing
+remains restricted to the algorithms in the XAdES section.
+
+The regression tests use isolated SoftHSM tokens with public synthetic keys
+and an in-process CSC HTTP mock. Physical devices and live CSC services have
+not been validated. Update exhaustive matches for the new error variants
+`ExternalProvider`, `Authorization` and `KeySelection`.
 
 ## Automatic format detection and verification
 
@@ -298,6 +393,8 @@ Reports implement Serde serialization. They include the requested policy, docume
 | `keys` (default) | Import PKCS#8, PFX/P12 and supported Key-6.dat containers. Enables `pure-rust`. |
 | `pure-rust` (default) | Sign and verify RSA and ECDSA. Verify selected DSTU 4145-2002 signatures. |
 | `asice` (default) | ASiC-E archives, detached DER CMS with LT evidence and offline trust validation. Enables `pure-rust`. |
+| `pkcs11` | PKCS#11 hardware tokens and HSMs through a native module. |
+| `remote` | CSC v1 HTTPS digest signing. |
 | `online` | Blocking HTTPS transport for evidence retrieval. Explicit opt-in. |
 | `dstu-sign` | Experimental DSTU signing with synthetic keys only. |
 | `iit` | Experimental Unix adapter for a separately installed IIT EUSignCP SDK. |
