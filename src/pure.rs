@@ -82,7 +82,7 @@ impl DigestAlgorithm {
             Self::Kupyna256 => dstu::KUPYNA,
         }
     }
-    pub(crate) fn hash(self, data: &[u8]) -> Vec<u8> {
+    pub fn hash(self, data: &[u8]) -> Vec<u8> {
         use gost94::Digest as _;
         match self {
             Self::Sha256 => Sha256::digest(data).to_vec(),
@@ -117,7 +117,7 @@ fn certificate_binding(
 }
 
 fn attributes(
-    data: &[u8],
+    message_digest: &[u8],
     cert: &Certificate,
     hash: DigestAlgorithm,
     content_type: Option<ObjectIdentifier>,
@@ -132,7 +132,7 @@ fn attributes(
     for (oid, value) in [
         (
             DIGEST,
-            Any::encode_from(&OctetString::new(hash.hash(data))?)?,
+            Any::encode_from(&OctetString::new(message_digest)?)?,
         ),
         (
             SIGNING_CERT_V2,
@@ -294,7 +294,12 @@ impl PureRust {
             #[cfg(feature = "dstu-sign")]
             PrivateKey::Dstu(_, hash) => *hash,
         };
-        let mut attrs = attributes(data, &self.cert, hash, (!counter).then_some(DATA))?;
+        let mut attrs = attributes(
+            &hash.hash(data),
+            &self.cert,
+            hash,
+            (!counter).then_some(DATA),
+        )?;
         let signature_algorithm = match key {
             PrivateKey::P256(_) => algorithm(ECDSA),
             PrivateKey::P384(_) => algorithm(ECDSA384),
@@ -481,7 +486,25 @@ impl PureRust {
         if signed.digest_algorithms.len() != 1 || multiple::has_counters(signer) {
             return Err(Error::Unsupported);
         }
-        self.verify_info(data, signed, signer, false)
+        self.verify_info(data, signed, signer, false, None)
+    }
+    /// Verify a detached CMS against a digest obtained independently of the signature.
+    pub fn verify_detached_hash(
+        &self,
+        algorithm: DigestAlgorithm,
+        digest: &[u8],
+        signature: &[u8],
+    ) -> Result<()> {
+        if digest.len() != algorithm.hash(&[]).len() {
+            return Err(Error::InvalidSignature);
+        }
+        let signed = inspect(signature)?;
+        let signer = signed.signer_infos.0.get(0).ok_or(Error::Unsupported)?;
+        if signed.digest_algorithms.len() != 1 || multiple::has_counters(signer) {
+            return Err(Error::Unsupported);
+        }
+        self.verify_info(digest, &signed, signer, false, Some(algorithm))
+            .map(|_| ())
     }
     fn verify_info(
         &self,
@@ -489,6 +512,7 @@ impl PureRust {
         signed: &SignedData,
         signer: &SignerInfo,
         counter: bool,
+        prehashed: Option<DigestAlgorithm>,
     ) -> Result<DigestAlgorithm> {
         let hash = match (&self.public, signer.signature_algorithm.oid) {
             (PublicKey::P256(_), ECDSA) => DigestAlgorithm::Sha256,
@@ -543,8 +567,13 @@ impl PureRust {
                 return Err(Error::InvalidSignature);
             }
         }
+        let digest = match prehashed {
+            None => hash.hash(data),
+            Some(a) if a == hash => data.to_vec(),
+            _ => return Err(Error::InvalidSignature),
+        };
         for expected in attributes(
-            data,
+            &digest,
             &self.cert,
             hash,
             (!counter).then_some(signed.encap_content_info.econtent_type),

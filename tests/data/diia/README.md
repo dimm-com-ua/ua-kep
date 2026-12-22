@@ -1,0 +1,1 @@
+Synthetic classic sharing callback data generated with uacrypto v0.0.14 and the public recipient certificate from ../v6. The PDF-like byte string tests exact transport integrity only. No user data or live Diia credentials are present.

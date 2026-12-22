@@ -127,6 +127,8 @@ fn parse_signed_data(signature: &[u8]) -> Result<SignedData> {
 }
 
 #[cfg(feature = "keys")]
+pub mod diia;
+#[cfg(feature = "keys")]
 pub mod keys;
 #[cfg(feature = "pure-rust")]
 pub mod report;

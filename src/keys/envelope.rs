@@ -141,6 +141,21 @@ impl KeyStore {
         originators: &[Certificate],
         signer: &Certificate,
     ) -> Result<BankIdPacket> {
+        let (signed, content) = self.open_signed_part(encoded, recipient, originators, signer)?;
+        let json: serde_json::Value =
+            serde_json::from_slice(&content).map_err(|_| Error::Unsupported)?;
+        if !json.is_object() {
+            return Err(Error::Unsupported);
+        }
+        Ok(BankIdPacket { signed, content })
+    }
+    pub(crate) fn open_signed_part(
+        &self,
+        encoded: &str,
+        recipient: &Certificate,
+        originators: &[Certificate],
+        signer: &Certificate,
+    ) -> Result<(Secret, Secret)> {
         if encoded.len() > LIMIT * 2 {
             return Err(Error::Unsupported);
         }
@@ -155,12 +170,7 @@ impl KeyStore {
             return Err(Error::Key);
         }
         let content = Zeroizing::new(PureRust::verifier(signer.clone())?.verify_attached(&signed)?);
-        let json: serde_json::Value =
-            serde_json::from_slice(&content).map_err(|_| Error::Unsupported)?;
-        if !json.is_object() {
-            return Err(Error::Unsupported);
-        }
-        Ok(BankIdPacket { signed, content })
+        Ok((signed, content))
     }
     fn open_envelope(
         &self,

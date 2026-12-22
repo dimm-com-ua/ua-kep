@@ -6,8 +6,53 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "0.6"
+ua-kep = "0.6.1"
 ```
+
+## Diia.Signature and Diia.Sharing callbacks
+
+Version 0.6.1 adds the classic callback profiles under the default `keys` feature. The library consumes fields after your HTTP layer parses the callback. It does not call the Diia API.
+
+### Signing files and hashes
+
+Supply the Base64 `encodeData` field containing JSON `signedItems` with `name` and Base64 `signature`. Load the original file set from the local request record. The following call checks the exact set of names and detached CMS signatures under one independently authenticated signing certificate.
+
+```rust
+use ua_kep::{Certificate, DigestAlgorithm, diia::{Original, SignedFile, verify_signing}};
+
+fn verify_callback(encoded: &str, file: &[u8], saved_digest: &[u8],
+                   signer: &Certificate) -> ua_kep::Result<Vec<SignedFile>> {
+    let expected = [
+        ("application.pdf", Original::File(file)),
+        ("contract.pdf", Original::Hash(DigestAlgorithm::Gost34311, saved_digest)),
+    ];
+    verify_signing(encoded, &expected, signer)
+}
+```
+
+Use `DigestAlgorithm::hash` to calculate raw digest bytes before sending a signing request. Retain the algorithm and exact digest. The hash path compares those bytes directly with the authenticated messageDigest. The callback cannot select a replacement digest. Filenames are transport labels and are not proof of identity or consent. Check the session, signer authorization, trust and revocation separately.
+
+### Encrypted sharing
+
+Pass the encrypted Base64 `encodeData` and each separate Base64 PDF envelope from the multipart callback. Pin the expected seal certificate. The same Ukrainian CMS envelope profile used for BankID decrypts and checks the signed metadata and each PDF.
+
+```rust
+use ua_kep::diia::{DocumentPart, SharingPacket, SharingReceiver};
+
+fn receive(receiver: &SharingReceiver<'_>, request_id: &str,
+           encoded: &str, pdf: &str) -> ua_kep::Result<SharingPacket> {
+    let part = DocumentPart {
+        document_type: "taxpayer-card",
+        file_name: "card.pdf",
+        encoded: pdf,
+    };
+    receiver.open(request_id, encoded, &[part])
+}
+```
+
+This profile requires a signed `requestId` matching local state, `documentTypes` and `data` records containing `fileName`. Each type accepts an object or an array. The receiver rejects partial results, duplicates and missing or extra parts. The metadata links documents by type and filename. Those labels alone cannot exclude substitution of another valid PDF from the same issuer. Check signed identifiers or independent hashes where required. Retain request IDs for replay prevention and treat all returned bytes as sensitive.
+
+The profile allows up to 32 items. It excludes multi-sharing AES ZIP, vendor transport wrappers and separate user signature parts. The tests use synthetic CMS messages and public callback descriptions from [diia-php](https://github.com/grinchenkoedu/diia-php) and [go-diia](https://github.com/stremovskyy/go-diia). Live Diia compatibility has not been certified.
 
 ## Open a BankID customerCrypto envelope
 

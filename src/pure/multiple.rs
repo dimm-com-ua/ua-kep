@@ -69,7 +69,7 @@ fn visit(
     }
     let cert = PureRust::find_certificate(signed, s)?;
     let digest = PureRust::verifier(cert.clone())
-        .and_then(|v| v.verify_info(data, signed, s, parent.is_some()));
+        .and_then(|v| v.verify_info(data, signed, s, parent.is_some(), None));
     checks.push(SignatureCheck {
         id: key,
         parent,
