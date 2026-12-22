@@ -695,3 +695,6 @@ pub(crate) fn verify_pki(
         public.verify_bytes(hash, pss, msg, signature)
     }
 }
+
+#[cfg(feature = "xades")]
+pub mod xades;

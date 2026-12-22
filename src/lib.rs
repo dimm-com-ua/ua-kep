@@ -158,3 +158,8 @@ fn checked_zip(bytes: &[u8], limit: usize) -> Result<zip::ZipArchive<std::io::Cu
     archive.validate_header_consistency()?;
     Ok(archive)
 }
+
+#[cfg(feature = "pades")]
+pub mod pades;
+#[cfg(feature = "xades")]
+pub use pure::xades;

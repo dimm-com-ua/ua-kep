@@ -29,6 +29,8 @@ pub enum Format {
     DetachedCms,
     AsicE,
     AsicS,
+    Pades,
+    Xades,
     Unknown,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -45,6 +47,7 @@ pub enum Issue {
     MissingOriginal,
     DocumentMismatch,
     AmbiguousOriginal,
+    UnexpectedOriginal,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -135,6 +138,18 @@ impl Format {
         }
         if input.len() > MAX_INPUT {
             return Err(Error::Unsupported);
+        }
+        #[cfg(feature = "pades")]
+        if input.starts_with(b"%PDF-")
+            && input
+                .windows(b"/ETSI.CAdES.detached".len())
+                .any(|w| w == b"/ETSI.CAdES.detached")
+        {
+            return Ok((Self::Pades, input.into()));
+        }
+        #[cfg(feature = "xades")]
+        if crate::xades::recognizes(input) {
+            return Ok((Self::Xades, input.into()));
         }
         let der = crate::cms_bytes(input)?;
         let attached =
@@ -416,6 +431,41 @@ impl VerificationReport {
             Err(e) => return report.fail(e),
         };
         report.format = format;
+        #[cfg(any(feature = "pades", feature = "xades"))]
+        if matches!(format, Format::Pades | Format::Xades) {
+            if report.policy != Policy::Integrity {
+                return report.fail(Error::Unsupported);
+            }
+            let result = match format {
+                #[cfg(feature = "pades")]
+                Format::Pades => {
+                    if original.is_some() {
+                        report.issues.push(Issue::UnexpectedOriginal);
+                        return report;
+                    }
+                    crate::pades::verify(input)
+                }
+                #[cfg(feature = "xades")]
+                Format::Xades => crate::xades::verify(input),
+                _ => return report.fail(Error::Unsupported),
+            };
+            let checked = match result {
+                Ok(v) => v,
+                Err(e) => return report.fail(e),
+            };
+            let document = if format == Format::Pades {
+                input
+            } else {
+                &checked.content
+            };
+            if let Err(e) = report.record(&checked, None, document) {
+                return report.fail(e);
+            }
+            if report.matches_original(original) {
+                report.issues.push(Issue::TrustNotEvaluated)
+            }
+            return report;
+        }
         #[cfg(feature = "asice")]
         if matches!(format, Format::AsicE | Format::AsicS) {
             return report.archive(&bytes, original, policy, false);

@@ -1,18 +1,18 @@
 # ua-kep
 
-Rust tools for signing and verifying Ukrainian electronic documents. Read an attached CMS signature, verify a detached `.p7s` against a document, or create and inspect multi-document ASiC-E and single-document ASiC-S archives.
+Rust tools for signing and verifying Ukrainian electronic documents. Read an attached CMS signature, verify a detached `.p7s` against a document, or create and inspect multi-document ASiC-E and single-document ASiC-S archives. Sign PDFs and binary payloads with the supported PAdES and XAdES profiles.
 
 **Experimental.** A successful integrity check means the signature matches the bytes and the public key. Use a trusted certificate or validate the certificate path separately. The library makes no determination of legal qualification or signing authority.
 
 ```toml
 [dependencies]
-ua-kep = "0.7.0"
+ua-kep = "0.8.0"
 ```
 
 ## Automatic format detection and verification
 
-Version 0.7 adds a single entry point for attached and detached CMS (DER,
-Base64 or PEM with a CMS or PKCS7 label), ASiC-E and ASiC-S. Detection uses
+Use a single entry point for attached and detached CMS (DER,
+Base64 or PEM with a CMS or PKCS7 label), ASiC-E, ASiC-S, PAdES and XAdES. Detection uses
 the contents. No filename or extension is needed.
 
 ```rust
@@ -42,6 +42,70 @@ integrity checks also work with just `pure-rust`.
 
 When upgrading, update exhaustive matches for the new `Format` and `Issue`
 variants. The original format-specific methods remain available.
+
+## PAdES and XAdES
+
+Version 0.8 enables `pades` and `xades` by default. Both use the Rust signing
+backend. A minimal build can enable either feature with default features off.
+The examples expect a configured `PureRust` signer.
+
+```rust
+use ua_kep::{PureRust, pades, xades, report::{Status, VerificationReport}};
+
+fn sign_documents(pdf: &[u8], payload: &[u8], signer: &PureRust)
+    -> ua_kep::Result<(Vec<u8>, Vec<u8>)>
+{
+    let signed_pdf = pades::sign(pdf, signer)?;
+    let signed_xml = xades::sign(payload, signer)?;
+    let pdf_report = VerificationReport::auto(&signed_pdf, None);
+    let xml_report = VerificationReport::auto(&signed_xml, Some(payload));
+    assert_eq!(pdf_report.integrity, Status::Valid);
+    assert_eq!(xml_report.integrity, Status::Valid);
+    Ok((signed_pdf, signed_xml))
+}
+```
+
+These profiles check integrity only. The overall result remains indeterminate.
+Supply an independent trust decision before relying on the certificate.
+Requests for LT, X-L or LTA validation on these formats return unsupported.
+The embedded signing times are signer claims. No trusted timestamp is added.
+
+### PDF
+
+`pades::sign` appends a revision containing one invisible signature field
+and an ETSI.CAdES.detached CMS signature. Use unencrypted PDFs without existing
+forms, permissions or signatures. The final PDF limit is 64 MiB and the signer
+reserves 32 KiB for CMS. The reader supports a single signature field, a
+four-integer ByteRange covering the final file except the hexadecimal Contents,
+and zero padding after DER. Later revisions are rejected.
+
+`pades::verify` returns the concatenated signed byte ranges and signer details.
+The report hashes the entire signed PDF for identification. Pass `None` as
+the original. A pre-signing PDF is not the CMS input. Rendering, active content
+safety, visual comparisons and certification permissions are outside the check.
+
+### XML
+
+`xades::sign` embeds up to 16 MiB of binary data as a Base64 XMLDSig object.
+`xades::verify` returns the decoded bytes in `content`. The profile signs
+the payload reference and XAdES SignedProperties including UTC signing time,
+SigningCertificateV2 and the data object format. It uses inclusive C14N 1.0
+on a fixed XML layout, ECDSA on P-256/384/521 or RSA with SHA-256 (PSS or
+PKCS#1 v1.5). DSTU XML signatures are outside this profile.
+
+The reader reconstructs the supported layout, including IDs, namespace
+prefixes and transforms. It accepts expanded or self-closing algorithm nodes.
+Other serializations, external references, enveloped signatures and detached
+XML files are unsupported. Preserve the original XML bytes.
+
+### Interoperability and scope
+
+The profiles cover a subset of [PAdES](https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/01.03.01_60/en_31914201v010301p.pdf)
+and [XAdES](https://www.etsi.org/deliver/etsi_EN/319100_319199/31913201/01.02.01_60/en_31913201v010201p.pdf).
+The test suite includes a synthetic pyHanko PDF and an XMLSec signature on
+the supported envelope template. Both tools also verified P-256 examples
+created with ua-kep. They are independent test tools only. This release
+does not claim complete ETSI conformance or legal qualification.
 
 ## Diia.Signature and Diia.Sharing callbacks
 
@@ -487,7 +551,7 @@ cargo test --features iit --test iit -- --ignored
 ## Roadmap
 
 - 0.7.0 — Automatic CMS and ASiC verification, multi-document ASiC-E and ASiC-S.
-- 0.8.0 — PAdES and XAdES.
+- 0.8.0 — Single-signature PAdES and enveloping XAdES integrity profiles.
 - 0.9.0 — PKCS#11, hardware security modules and remote providers.
 - 1.0.0 — Stable API, security audit and confirmed interoperability.
 
