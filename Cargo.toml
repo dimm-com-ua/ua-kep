@@ -3,6 +3,7 @@ name = "ua-kep"
 version = "0.1.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/dimm-com-ua/ua-kep"
 exclude = [".samples/**", ".DS_Store"]
 description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E, ECDSA and DSTU 4145 verification"
 
