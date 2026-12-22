@@ -110,7 +110,7 @@ fn round_trip(index: u8, q: Vec<u8>, size: usize) {
                 .to_der()
                 .unwrap();
             let alg = x509_cert::spki::AlgorithmIdentifierRef::from_der(&der).unwrap();
-            let pkcs8 = p256::pkcs8::PrivateKeyInfo::new(alg, &scalar)
+            let pkcs8 = pkcs8::PrivateKeyInfo::new(alg, &scalar)
                 .to_der()
                 .unwrap();
             let store = ua_kep::keys::KeyStore::open(&pkcs8, None).unwrap();

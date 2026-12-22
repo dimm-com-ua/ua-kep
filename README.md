@@ -2,21 +2,62 @@
 
 Rust tools for signing and verifying Ukrainian electronic documents. Read an attached CMS signature, verify a detached `.p7s` against a document, or create and inspect multi-document ASiC-E and single-document ASiC-S archives. Sign PDFs and binary payloads with the supported PAdES and XAdES profiles.
 
-**Experimental.** A successful integrity check means the signature matches the bytes and the public key. Use a trusted certificate or validate the certificate path separately. The library makes no determination of legal qualification or signing authority.
+**Security scope.** A successful integrity check means the signature matches the bytes and the public key. Use a trusted certificate or validate the certificate path separately. The library makes no determination of legal qualification or signing authority.
 
 ```toml
 [dependencies]
-ua-kep = "0.9.0"
+ua-kep = "1.0.0"
 ```
 
-## External signing in 0.9
+## Stable API
+
+Version 1.0 targets Rust 1.93 or newer. The public Rust API follows SemVer.
+Use the crate root for common verification types. Existing paths in
+`ua_kep::report` remain available. For certificate and provider setup see
+[Choose a provider](#choose-a-provider) and [Configure trust](#configure-trust).
+
+```rust
+use ua_kep::{VerificationPolicy, VerificationReport, asice::trust::TrustStore};
+
+fn check(input: &[u8], original: Option<&[u8]>, store: &TrustStore) -> bool {
+    let report = VerificationReport::auto_with_policy(
+        input, original, VerificationPolicy::Lt(store),
+    );
+    report.is_trusted()
+}
+```
+
+`is_trusted()` requires a successful trust policy, integrity check and trust
+decision. Use the locally computed result. A serialized report is neither
+signed nor evidence of trust on its own. For details and deployment limits
+read the [1.0 security review](https://github.com/dimm-com-ua/ua-kep/blob/v1.0.0/SECURITY.md).
+
+### Upgrading from 0.9
+
+- Update exhaustive matches on extensible enums such as `Error`, `Issue`,
+  `Format`, `DigestAlgorithm` and `VerificationPolicy`. Handle unfamiliar
+  outcomes conservatively. The three `Status` values remain exhaustive.
+- Read report output through the public fields. Signer, document and signature
+  results are non-exhaustive. Debug formatting deliberately omits personal
+  data from the main report. Explicit Serde output still contains it.
+- JSON reports include `schema_version` equal to `REPORT_SCHEMA_VERSION` (1).
+  Existing field names, types and enum spellings are retained. Consumers
+  should tolerate extra fields and new diagnostic codes. Breaking schema
+  changes require a new schema major. Do not infer success from absent fields.
+- The generic CMS parser limits encoded input to 68 MiB before decoding.
+  The report API also limits an external original to 64 MiB.
+- API stability covers function signatures and documented behavior. Security
+  fixes can reject previously accepted malformed or unsupported input. The
+  experimental DSTU signer and native IIT adapter retain their stated limits.
+
+## External signing
 
 Enable the adapters your application uses. The default build does not load
 a PKCS#11 module or contact a signing service.
 
 ```toml
 [dependencies]
-ua-kep = { version = "0.9.0", features = ["pkcs11", "remote"] }
+ua-kep = { version = "1.0.0", features = ["pkcs11", "remote"] }
 ```
 
 Both adapters return a `PureRust` value that implements `Provider`. The
@@ -645,14 +686,13 @@ The ignored integration test expects `UA_KEP_BRIDGE`, `UA_KEP_DOCUMENT` and `UA_
 cargo test --features iit --test iit -- --ignored
 ```
 
-## Roadmap
+## Release history
 
 - 0.7.0 — Automatic CMS and ASiC verification, multi-document ASiC-E and ASiC-S.
 - 0.8.0 — Single-signature PAdES and enveloping XAdES integrity profiles.
 - 0.9.0 — PKCS#11, hardware security modules and remote providers.
-- 1.0.0 — Stable API, security audit and confirmed interoperability.
+- 1.0.0 — Stable API, versioned reports, internal security review and interoperability checks.
 
-Future milestones are plans. The current release is experimental.
 
 ## License
 

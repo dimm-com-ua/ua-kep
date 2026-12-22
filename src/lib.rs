@@ -1,4 +1,20 @@
-//! CMS signatures. Integrity verification alone never establishes qualified status.
+//! Ukrainian electronic signatures and offline verification.
+//!
+//! [Provider] signs detached CMS and verifies it against a configured key.
+//! With the default features, use `VerificationReport::auto` for format
+//! detection and integrity checks. Use `auto_with_policy` and your own
+//! trust anchors when you need a trust decision. Neither grants legal authority.
+//!
+//! ```
+//! # #[cfg(feature="pure-rust")]
+//! # {
+//! use ua_kep::{VerificationReport, Status};
+//! let report = VerificationReport::auto(b"unknown", None);
+//! assert_ne!(report.integrity, Status::Valid);
+//! assert!(!report.is_trusted());
+//! # }
+//! ```
+#![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use cms::{content_info::ContentInfo, signed_data::SignedData};
@@ -17,9 +33,11 @@ pub use pure::multiple::{SignatureCheck, SignatureSet};
 #[cfg(feature = "pure-rust")]
 pub use pure::{DigestAlgorithm, PureRust, RsaScheme, VerifiedContent};
 #[cfg(feature = "iit")]
+#[allow(unsafe_code)]
 pub mod iit;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("external signing provider failed")]
     ExternalProvider,
@@ -106,8 +124,13 @@ fn parse_signed_data(signature: &[u8]) -> Result<SignedData> {
     parse_signed_der(&cms_bytes(signature)?)
 }
 
+const MAX_CMS_INPUT: usize = 68 * 1024 * 1024;
+
 fn cms_bytes(signature: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>> {
     use base64::Engine;
+    if signature.len() > MAX_CMS_INPUT {
+        return Err(Error::Unsupported);
+    }
     if signature.starts_with(b"-----BEGIN ") {
         let (label, data) = der::pem::decode_vec(signature).map_err(|_| Error::Unsupported)?;
         if !matches!(label, "CMS" | "PKCS7") {
@@ -151,6 +174,12 @@ pub mod diia;
 pub mod keys;
 #[cfg(feature = "pure-rust")]
 pub mod report;
+#[cfg(feature = "asice")]
+pub use report::VerificationPolicy;
+#[cfg(feature = "pure-rust")]
+pub use report::{
+    Format, Issue, Policy, Qualification, REPORT_SCHEMA_VERSION, Status, VerificationReport,
+};
 
 #[cfg(any(feature = "asice", feature = "multi-sharing"))]
 fn checked_zip(bytes: &[u8], limit: usize) -> Result<zip::ZipArchive<std::io::Cursor<&[u8]>>> {

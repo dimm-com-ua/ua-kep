@@ -54,6 +54,7 @@ fn offline_trust() {
     let store = store().with_trusted_list(list).unwrap();
     let report = VerificationReport::detached(DOC, &sig, &store);
     assert_eq!(report.trust, Status::Valid);
+    assert!(report.is_trusted());
     assert_eq!(report.qualification_reason, Qualification::QualifiedProfile);
     assert_eq!(report.qualification, Status::Valid);
     assert_eq!(report.timestamp_unix, Some(v.timestamp_unix));
@@ -106,6 +107,7 @@ fn offline_trust_evidence() {
     let report = VerificationReport::detached(DOC, &bad, &store);
     assert_eq!(report.integrity, Status::Valid);
     assert_eq!(report.trust, Status::Invalid);
+    assert!(!report.is_trusted());
     assert_eq!(report.issues, [crate::report::Issue::Revoked]);
     *revoked.ocsp_responses[0].last_mut().unwrap() ^= 1;
     let forged = evidence::extend(fixture!("original.p7s"), revoked).unwrap();

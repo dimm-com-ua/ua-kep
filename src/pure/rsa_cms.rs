@@ -14,6 +14,7 @@ const RSA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.
 const RSA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum RsaScheme {
     Pkcs1v15,
     Pss,

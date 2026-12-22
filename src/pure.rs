@@ -10,7 +10,6 @@ use cms::{
     },
 };
 use der::asn1::{Any, OctetString, SetOfVec};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::{
     ecdsa::{
         Signature, SigningKey, VerifyingKey,
@@ -18,7 +17,6 @@ use p256::{
     },
     pkcs8::{DecodePrivateKey, DecodePublicKey},
 };
-use rsa::pkcs8::DecodePublicKey as _;
 pub use rsa_cms::RsaScheme;
 use sha2::{Digest, Sha256};
 use x509_cert::{
@@ -65,6 +63,7 @@ fn algorithm(oid: ObjectIdentifier) -> AlgorithmIdentifierOwned {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[non_exhaustive]
 pub enum DigestAlgorithm {
     Sha256,
     Sha384,
@@ -210,12 +209,8 @@ impl PureRust {
                 PrivateKey::P384(key)
             }
             PublicKey::P521(p) => {
-                let secret = p521::SecretKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Key)?;
-                let key = p521::ecdsa::SigningKey::from_slice(&secret.to_bytes())
-                    .map_err(|_| Error::Key)?;
-                if p521::ecdsa::VerifyingKey::from(&key).to_encoded_point(false)
-                    != p.to_encoded_point(false)
-                {
+                let key = p521::ecdsa::SigningKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Key)?;
+                if key.verifying_key() != p {
                     return Err(Error::Key);
                 }
                 PrivateKey::P521(key)
@@ -637,13 +632,9 @@ impl PublicKey {
         } else if spki.algorithm.oid == EC
             && spki.algorithm.parameters == Some(Any::encode_from(&P521)?)
         {
-            let point =
-                p521::PublicKey::from_public_key_der(&spki.to_der()?).map_err(|_| Error::Key)?;
             PublicKey::P521(
-                p521::ecdsa::VerifyingKey::from_sec1_bytes(
-                    point.to_encoded_point(false).as_bytes(),
-                )
-                .map_err(|_| Error::Key)?,
+                p521::ecdsa::VerifyingKey::from_public_key_der(&spki.to_der()?)
+                    .map_err(|_| Error::Key)?,
             )
         } else {
             PublicKey::P256(

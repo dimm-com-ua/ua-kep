@@ -4,7 +4,8 @@ use der::{
     Encode,
     asn1::{Any, ObjectIdentifier as Oid, OctetStringRef},
 };
-use p256::pkcs8::{DecodePrivateKey, PrivateKeyInfo};
+use p256::pkcs8::DecodePrivateKey;
+use pkcs8::PrivateKeyInfo;
 use x509_cert::spki::AlgorithmIdentifierOwned as Algorithm;
 use zeroize::Zeroizing;
 
@@ -19,6 +20,7 @@ const MAX_KEY: usize = 64 * 1024;
 type Secret = Zeroizing<Vec<u8>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyFormat {
     Pkcs8,
     EncryptedPkcs8,
@@ -27,6 +29,7 @@ pub enum KeyFormat {
     Key6Pbes2,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyAlgorithm {
     P256,
     P384,

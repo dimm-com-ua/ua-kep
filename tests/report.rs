@@ -90,3 +90,45 @@ fn detect_cms_without_relying_on_original() {
         assert_ne!(r.integrity, Status::Valid);
     }
 }
+
+#[test]
+fn public_contract_v1() {
+    use ua_kep::{Format, Issue, Policy, REPORT_SCHEMA_VERSION, Status, VerificationReport};
+    let input = include_bytes!("data/openssl.p7s");
+    let r = VerificationReport::auto(input, None);
+    assert_eq!(REPORT_SCHEMA_VERSION, 1);
+    assert_eq!(r.schema_version, 1);
+    assert_eq!(r.format, Format::DetachedCms);
+    assert_eq!(r.policy, Policy::Integrity);
+    assert_eq!(r.issues, [Issue::MissingOriginal]);
+    assert!(!r.is_trusted());
+    #[cfg(feature = "asice")]
+    assert_eq!(
+        serde_json::to_value(&r).unwrap(),
+        serde_json::json!({
+            "schema_version":1,"policy":"integrity","format":"detached_cms",
+            "status":"indeterminate","integrity":"indeterminate","trust":"indeterminate",
+            "qualification":"indeterminate","qualification_reason":"not_evaluated",
+            "signers":[],"signature_results":[],"documents":[],"issues":["missing_original"],
+            "timestamp_unix":null,"archive_times":[],"chain_sha256":[],"tsa_chain_sha256":[]
+        })
+    );
+    let checked = VerificationReport::auto(input, Some(include_bytes!("data/message.bin")));
+    assert_eq!(checked.integrity, Status::Valid);
+    assert!(!checked.is_trusted());
+    let logged = format!(
+        "{checked:?} {:?} {:?}",
+        checked.signers[0], checked.documents[0]
+    );
+    assert!(!logged.contains(&checked.signers[0].subject));
+    assert!(!logged.contains(&checked.signers[0].fingerprint_sha256));
+    assert!(!logged.contains(&checked.documents[0].sha256));
+    #[cfg(feature = "asice")]
+    {
+        let json = serde_json::to_value(&checked).unwrap();
+        assert_eq!(json["signers"][0]["digest"], "Sha256");
+        assert_eq!(json["documents"][0]["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(json["issues"][0], "missing_trust_store");
+        let _policy: ua_kep::VerificationPolicy = ua_kep::report::AsicPolicy::Integrity;
+    }
+}

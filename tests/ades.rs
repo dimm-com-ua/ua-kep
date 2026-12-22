@@ -132,3 +132,29 @@ fn xmlsec_signature() {
         Certificate::from_der(include_bytes!("data/test.cer")).unwrap()
     );
 }
+
+#[cfg(all(feature = "pades", feature = "xades"))]
+#[test]
+#[ignore = "requires a trusted Python interpreter with pyHanko and XMLSec"]
+fn independent_readers() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let python =
+        std::env::var_os("UA_KEP_INTEROP_PYTHON").expect("select a test virtual environment");
+    let mut child = Command::new(python)
+        .args(["-I", "tests/verify_ades.py"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let xml = ua_kep::xades::sign(b"hello", &signer()).unwrap();
+    let pdf = ua_kep::pades::sign(&blank(), &signer()).unwrap();
+    {
+        let mut stream = child.stdin.take().unwrap();
+        stream.write_all(&(xml.len() as u32).to_be_bytes()).unwrap();
+        stream.write_all(&xml).unwrap();
+        stream.write_all(&pdf).unwrap();
+    }
+    assert!(child.wait().unwrap().success());
+}

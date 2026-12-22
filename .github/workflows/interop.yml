@@ -6,17 +6,23 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: cargo test --locked
       - run: cargo test --locked --features dstu-sign --test dstu detached_round_trip
       - run: cargo test --locked --test algorithms openssl_verifies -- --ignored
       - run: sh tests/interop.sh
+      - name: Check signed output with independent readers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/readers"
+          "$RUNNER_TEMP/readers/bin/pip" install --only-binary=:all: pyHanko==0.38.2 xmlsec==1.3.18
+          export UA_KEP_INTEROP_PYTHON="$RUNNER_TEMP/readers/bin/python"
+          cargo test --locked --test ades independent_readers -- --ignored
   external-signers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y softhsm2
@@ -38,3 +44,22 @@ jobs:
           softhsm2-util --import "$dir/ec.pem" --token ua-kep-fixture --label ec --id 01 --pin 123456
           softhsm2-util --import "$dir/rsa.pem" --token ua-kep-fixture --label rsa --id 02 --pin 123456
           cargo test --locked --features pkcs11,remote --test external -- --ignored --exact softhsm
+  release-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: cargo-audit@0.23.0
+      - run: cargo audit --deny warnings
+      - run: rustup toolchain install 1.93.0 --profile minimal
+      - run: cargo +1.93.0 check --locked --all-targets --all-features
+      - run: cargo +1.93.0 check --locked --lib --no-default-features
+      - run: cargo +1.93.0 test --locked --no-default-features --features pure-rust --test report
+      - name: Check optional features independently
+        run: |
+          for feature in asice keys online multi-sharing pades xades iit dstu-sign pkcs11 remote; do
+            cargo +1.93.0 check --locked --lib --no-default-features --features "$feature"
+          done

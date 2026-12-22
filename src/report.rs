@@ -4,6 +4,9 @@ use crate::{Certificate, DigestAlgorithm, Encode, Error, PureRust, VerifiedConte
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+/// Major version of the serialized verification report.
+pub const REPORT_SCHEMA_VERSION: u16 = 1;
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -13,6 +16,7 @@ pub enum Status {
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Qualification {
     NotEvaluated,
     NoList,
@@ -24,6 +28,7 @@ pub enum Qualification {
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Format {
     AttachedCms,
     DetachedCms,
@@ -35,6 +40,7 @@ pub enum Format {
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Issue {
     MissingTrustStore,
     TrustNotEvaluated,
@@ -50,7 +56,8 @@ pub enum Issue {
     UnexpectedOriginal,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
+#[non_exhaustive]
 pub struct SignerReport {
     pub subject: String,
     pub issuer: String,
@@ -62,13 +69,15 @@ pub struct SignerReport {
     pub signature_oid: String,
 }
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct SignatureResult {
     pub signature_sha256: String,
     pub parent_sha256: Option<String>,
     pub certificate_sha256: String,
     pub integrity: Status,
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
+#[non_exhaustive]
 pub struct DocumentReport {
     pub name: Option<String>,
     pub size: usize,
@@ -76,6 +85,7 @@ pub struct DocumentReport {
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Policy {
     Integrity,
     DetachedTrust,
@@ -85,9 +95,11 @@ pub enum Policy {
     Lta,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 #[non_exhaustive]
+#[must_use = "check integrity and trust before relying on the document"]
 pub struct VerificationReport {
+    pub schema_version: u16,
     /// Which checks were requested, regardless of whether they passed.
     pub policy: Policy,
     pub format: Format,
@@ -116,7 +128,7 @@ fn hex(bytes: &[u8]) -> String {
 fn fingerprint(cert: &Certificate) -> crate::Result<String> {
     Ok(hex(&Sha256::digest(cert.to_der()?)))
 }
-const MAX_INPUT: usize = 68 * 1024 * 1024;
+const MAX_INPUT: usize = crate::MAX_CMS_INPUT;
 impl Format {
     /// Identify the container only. This does not verify signatures or trust.
     pub fn detect(input: &[u8]) -> Self {
@@ -168,8 +180,17 @@ impl Format {
 }
 
 impl VerificationReport {
+    /// True only for a successful trust policy with valid integrity.
+    /// Does not imply qualification, signer authorization or a fresh online check.
+    pub fn is_trusted(&self) -> bool {
+        self.policy != Policy::Integrity
+            && self.status == Status::Valid
+            && self.integrity == Status::Valid
+            && self.trust == Status::Valid
+    }
     fn empty(format: Format) -> Self {
         Self {
+            schema_version: REPORT_SCHEMA_VERSION,
             policy: Policy::Integrity,
             format,
             status: Status::Indeterminate,
@@ -277,9 +298,7 @@ impl VerificationReport {
         } else {
             Format::AttachedCms
         });
-        if signature.len() > 68 * 1024 * 1024
-            || original.is_some_and(|o| o.len() > 64 * 1024 * 1024)
-        {
+        if signature.len() > MAX_INPUT || original.is_some_and(|o| o.len() > 64 * 1024 * 1024) {
             report.issues.push(Issue::InputTooLarge);
             return report;
         }
@@ -583,6 +602,7 @@ impl AsicPolicy<'_> {
     }
 }
 #[cfg(feature = "asice")]
+#[non_exhaustive]
 pub enum AsicPolicy<'a> {
     Integrity,
     Lt(&'a crate::asice::trust::TrustStore),
@@ -591,4 +611,36 @@ pub enum AsicPolicy<'a> {
         &'a crate::asice::trust::TrustStore,
         &'a [crate::asice::trust::ArchiveStatus],
     ),
+}
+
+// Keep certificate identities, document names and fingerprints out of ordinary logs.
+// Explicit serialization retains the full report and must be access-controlled.
+impl std::fmt::Debug for SignerReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignerReport")
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for DocumentReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentReport")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for VerificationReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerificationReport")
+            .field("schema_version", &self.schema_version)
+            .field("format", &self.format)
+            .field("policy", &self.policy)
+            .field("status", &self.status)
+            .field("integrity", &self.integrity)
+            .field("trust", &self.trust)
+            .field("signer_count", &self.signers.len())
+            .field("document_count", &self.documents.len())
+            .field("issues", &self.issues)
+            .finish_non_exhaustive()
+    }
 }
