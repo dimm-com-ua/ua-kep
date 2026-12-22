@@ -74,7 +74,7 @@ fn parse(bytes: &[u8]) -> Result<Envelope> {
     Ok(env)
 }
 
-fn imprint(signature: &[u8]) -> Result<MessageImprint> {
+pub(super) fn imprint(signature: &[u8]) -> Result<MessageImprint> {
     Ok(MessageImprint {
         hash_algorithm: x509_cert::spki::AlgorithmIdentifierOwned {
             oid: SHA256,
@@ -125,8 +125,10 @@ fn check_token(value: &Any, signature: &[u8]) -> Result<()> {
 
 // RFC 5126 §§6.3.5–6.3.6. Older CAdES-X-L places the material in
 // unsigned attributes. Its OCSP entries are BasicOCSPResponse, not OCSPResponse.
-const CERT_VALUES: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.23");
-const REV_VALUES: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.24");
+pub(super) const CERT_VALUES: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.23");
+pub(super) const REV_VALUES: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.24");
 
 #[derive(der::Sequence, Default)]
 struct RevocationValues {
@@ -371,15 +373,16 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "online"))]
-pub(super) fn legacy_fixture(package: &super::Package) -> Result<Vec<u8>> {
+pub(super) fn legacy_values(package: &super::Package) -> Result<Vec<u8>> {
     let mut env = parse(package.signature())?;
-    let mut signer = env.signer_infos.0.get(0).unwrap().clone();
-    let attrs = signer.unsigned_attrs.as_mut().unwrap();
+    let mut signer = env.signer_infos.0.get(0).ok_or(Error::Unsupported)?.clone();
+    let attrs = signer.unsigned_attrs.as_mut().ok_or(Error::Unsupported)?;
     let evidence = package.evidence();
     let mut basic = Vec::new();
     for bytes in &evidence.ocsp_responses {
-        let body = OcspResponse::from_der(bytes)?.response_bytes.unwrap();
+        let body = OcspResponse::from_der(bytes)?
+            .response_bytes
+            .ok_or(Error::Unsupported)?;
         basic.push(BasicOcspResponse::from_der(body.response.as_bytes())?);
     }
     let lists = crls(package.signature())?
@@ -387,7 +390,7 @@ pub(super) fn legacy_fixture(package: &super::Package) -> Result<Vec<u8>> {
         .map(|v| x509_cert::crl::CertificateList::from_der(v))
         .collect::<der::Result<Vec<_>>>()?;
     let values = RevocationValues {
-        crls: Some(lists),
+        crls: (!lists.is_empty()).then_some(lists),
         ocsp: Some(basic),
     };
     attrs.insert(Attribute {

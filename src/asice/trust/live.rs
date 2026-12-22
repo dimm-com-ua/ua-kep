@@ -111,14 +111,18 @@ fn complete_and_replay() -> Result<()> {
         &PureRust::signer(leaf, KEY)?,
     )?;
     assert!(store.validate(&p, &[]).is_err());
-    let completed = store.complete(&p, &Live { client, root })?;
+    let transport = Live { client, root };
+    let completed = store.complete(&p, &transport)?;
+    let xl = store.complete_xl(&p, &transport)?;
+    store.validate_xl(&Package::read(&xl.to_bytes()?)?)?;
+    assert!(store.validate_xl(&completed).is_err());
     let mut replay = Package::read(&completed.to_bytes()?)?;
     let report = store.validate(&replay, &[])?;
     assert_eq!(report.signer_path.len(), 2);
     assert_eq!(report.tsa_path.len(), 2);
     assert_eq!(replay.evidence.ocsp_responses.len(), 2);
     assert!(!report.crls.is_empty());
-    let legacy = evidence::legacy_fixture(&replay)?;
+    let legacy = evidence::legacy_values(&replay)?;
     store.validate_detached(replay.manifest(), &legacy, &[])?;
     assert!(store.validate_detached(b"changed", &legacy, &[]).is_err());
     assert!(

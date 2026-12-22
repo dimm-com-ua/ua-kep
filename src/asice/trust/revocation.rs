@@ -14,7 +14,7 @@ fn critical(ext: &Option<Extensions>) -> bool {
     ext.iter().flatten().any(|e| e.critical)
 }
 
-fn matches_id(id: &CertId, issuer: &Certificate, cert: &Certificate) -> Result<bool> {
+pub(super) fn matches_id(id: &CertId, issuer: &Certificate, cert: &Certificate) -> Result<bool> {
     if id.serial_number != cert.tbs_certificate.serial_number {
         return Ok(false);
     }
@@ -30,7 +30,7 @@ fn matches_id(id: &CertId, issuer: &Certificate, cert: &Certificate) -> Result<b
     Ok(id == &expected)
 }
 
-fn basic(bytes: &[u8]) -> Result<BasicOcspResponse> {
+pub(super) fn basic(bytes: &[u8]) -> Result<BasicOcspResponse> {
     let response = OcspResponse::from_der(bytes)?;
     let body = response
         .response_bytes

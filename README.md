@@ -126,11 +126,17 @@ fn sign_lt(json: Vec<u8>, key: &dyn Provider, roots: Vec<Certificate>)
 
 For existing signatures use `validate_with` or `validate_detached_with`. Save the returned CRLs and any missing issuer certificates for offline replay with `validate` or `validate_detached`. Historical signer and TSA OCSP responses must already be present. Fresh responses cannot establish historical status. For manual assembly pass a DER timestamp response, certificate chain and OCSP responses to `Evidence::from_responses`, then call `Package::with_evidence` and validate the result.
 
-`Https::diia()` allows specific Diia and Ukrainian central certification authority endpoints. Configure exact service, URI and HTTPS destination triples with `Https::new` or implement `Transport`. Redirects are disabled. Limits are 15 seconds and 4 MiB per request, up to 20 requests per operation. The example uses two demonstration [CZO roots](https://czo.gov.ua/certificates). Review the fingerprints independently before deployment.
+`Https::diia()` allows specific Diia and Ukrainian central certification authority endpoints. Configure exact service, URI and HTTPS destination triples with `Https::new` or implement `Transport`. Redirects are disabled. Limits are 15 seconds and 4 MiB per request, up to 20 requests for LT plus one more for X-L. The example uses two demonstration [CZO roots](https://czo.gov.ua/certificates). Review the fingerprints independently before deployment.
 
 ```sh
 cargo run --features online --example trust -- document.asice CAs.json CACertificates.zip
 ```
+
+### Choose LT or X-L
+
+Call `store.complete(&base, &transport)` for LT evidence in CMS v5. Use `store.complete_xl(&base, &transport)` for the [RFC 5126](https://www.rfc-editor.org/rfc/rfc5126.html#section-6.3.5) CAdES-X Long Type 1 profile. X-L includes certificate and revocation references and values. A second request to the same TSA covers the original signature, its timestamp and both reference attributes.
+
+Use `store.validate_xl(&package)` for offline checking of this specific Type 1 encoding. It requires the second timestamp, the same TSA certificate and the SHA-256 references generated for the signing path. The generic `validate` method only checks the common chain and status policy. Neither method asserts acceptance by a particular regulator.
 
 ### Validation scope
 
@@ -138,7 +144,7 @@ The ECDSA P-256/SHA-256 profile checks certificate signatures and validity at ti
 
 Clock tolerance is 300 seconds. OCSP production must fall between five minutes before and 24 hours after the timestamp. Without nextUpdate, freshness is limited to one day. A full CRL must cover the event or be issued within the following 24 hours. Missing required evidence, revoked or unknown status and unsupported profiles fail validation.
 
-Evidence may be carried in CMS v5 or CAdES-X-L certificate-values and revocation-values. Scope excludes complete legacy X-L reference and extra timestamp checks, LTA archive timestamps, historical qualified-service lists, general ETSI policy validation, DSTU or RSA chains, indirect CRLs and delta CRLs.
+Evidence may be carried in CMS v5 or CAdES-X-L certificate-values and revocation-values. Scope excludes arbitrary third-party X-L encodings, LTA archive timestamps, historical qualified-service lists, general ETSI policy validation, DSTU or RSA chains, indirect CRLs and delta CRLs.
 
 ## IIT adapter
 

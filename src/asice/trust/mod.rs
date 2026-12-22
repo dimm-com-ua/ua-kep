@@ -4,6 +4,7 @@ pub use catalog::{Authority, CaDirectory};
 mod path;
 mod revocation;
 mod services;
+mod xl;
 use super::{Evidence, Package, evidence};
 use crate::*;
 use der::{
