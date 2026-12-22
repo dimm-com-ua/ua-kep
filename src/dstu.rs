@@ -88,11 +88,27 @@ impl Public {
         c.create_point(&xb, &yb).map_err(|_| Error::Key)
     }
 
+    #[cfg(feature = "keys")]
+    pub(crate) fn agree(&self, scalar: &[u8], peer: &Self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        use tc_ec_core::Point;
+        if self.size != peer.size {
+            return Err(Error::Key);
+        }
+        let key = self.matched_key(scalar)?;
+        // Validate subgroup membership before any private-key operation on the peer.
+        let public = EcPublicKey::<&F2mCtCurve>::new(peer.generator(), &peer.decompress()?)
+            .map_err(|_| Error::Key)?;
+        let h = peer.curve.cofactor().ok_or(Error::Key)?;
+        let point = public.q().multiply(h).multiply(key.d()).normalize();
+        let mut x = zeroize::Zeroizing::new(vec![0; peer.curve.field_element_encoding_length()]);
+        point.x().ok_or(Error::Key)?.encode_to(&mut x);
+        Ok(x)
+    }
     fn generator(&self) -> F2mCtPoint<'_> {
         generator_for(&self.curve, self.size)
     }
 
-    #[cfg(feature = "dstu-sign")]
+    #[cfg(any(feature = "keys", feature = "dstu-sign"))]
     pub(crate) fn matched_key(
         &self,
         scalar: &[u8],

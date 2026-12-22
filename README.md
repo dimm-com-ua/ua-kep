@@ -6,8 +6,25 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "0.5"
+ua-kep = "0.6"
 ```
+
+## Open a BankID customerCrypto envelope
+
+The default `keys` feature supports a bounded [NBU BankID](https://bank.gov.ua/admin_uploads/article/Specification_BankID_NBU_Bank_v_2.0.2025.10.01.pdf) profile. Pass the Base64 field itself, a recipient key-agreement certificate matching the private key, independently authenticated static originator certificates, and the expected bank signing certificate. An ephemeral originator needs no static certificate.
+
+```rust
+use ua_kep::{Certificate, keys::{BankIdPacket, KeyStore}};
+
+fn receive(encoded: &str, key: &KeyStore, recipient: &Certificate,
+           senders: &[Certificate], bank: &Certificate) -> ua_kep::Result<BankIdPacket> {
+    key.open_bankid(encoded, recipient, senders, bank)
+}
+```
+
+Only an attached CMS signature verified against the pinned bank certificate can release a JSON object. `packet.json()` returns its original bytes. `packet.signed_cms()` retains the signature for audit or a separate trust policy. Never log either buffer. The caller must authorize certificates, check their status, validate the business schema, bind the response to the expected session and prevent replay.
+
+Supported inputs are DER EnvelopedData v2 (up to 16 MiB), KARI v3, DSTU 4145 little-endian cofactor agreement with GOST 34.311, 64-byte UKM, GOST 28147 key wrap and CFB with the default DKE. The API returns a uniform packet error. This experimental software backend has no timing-security certification. Tests cover synthetic static and dynamic exchanges with an independent implementation. Live NBU interoperability has not been established.
 
 ## Verify a document
 

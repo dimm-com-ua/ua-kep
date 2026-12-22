@@ -4,7 +4,7 @@ use gost94::{Digest, Gost94UA};
 use subtle::ConstantTimeEq;
 use ua_cryptography_gost::{DEFAULT_DKE, Gost28147};
 
-const CFB: Oid = Oid::new_unwrap("1.2.804.2.1.1.1.1.1.1.3");
+pub(super) const CFB: Oid = Oid::new_unwrap("1.2.804.2.1.1.1.1.1.1.3");
 const OFB: Oid = Oid::new_unwrap("1.2.804.2.1.1.1.1.1.1.2");
 pub(super) fn supports(oid: Oid) -> bool {
     matches!(oid, CFB | OFB)
@@ -57,7 +57,7 @@ pub(super) fn pbes2(params: Params, bytes: &[u8], password: &str) -> Result<Secr
     {
         return Err(Error::Unsupported);
     }
-    let mut feedback: [u8; 8] = mode.iv.as_bytes().try_into().map_err(|_| Error::Key)?;
+    let feedback: [u8; 8] = mode.iv.as_bytes().try_into().map_err(|_| Error::Key)?;
     let mut key = Zeroizing::new([0u8; 32]);
     pbkdf2::pbkdf2_hmac::<Gost94UA>(
         password.as_bytes(),
@@ -65,12 +65,20 @@ pub(super) fn pbes2(params: Params, bytes: &[u8], password: &str) -> Result<Secr
         kdf.rounds,
         &mut key[..],
     );
-    let mut c = cipher(&key)?;
+    feedback_decrypt(&key, feedback, bytes, params.cipher.oid == CFB)
+}
+pub(super) fn feedback_decrypt(
+    key: &[u8; 32],
+    mut feedback: [u8; 8],
+    bytes: &[u8],
+    cfb: bool,
+) -> Result<Secret> {
+    let mut c = cipher(key)?;
     let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));
     for chunk in bytes.chunks(8) {
         let stream = c.encrypt_block(&feedback);
         out.extend(chunk.iter().zip(stream).map(|(a, b)| a ^ b));
-        if params.cipher.oid == CFB {
+        if cfb {
             feedback[..chunk.len()].copy_from_slice(chunk)
         } else {
             feedback = stream
@@ -81,7 +89,7 @@ pub(super) fn pbes2(params: Params, bytes: &[u8], password: &str) -> Result<Secr
 }
 
 // GOST 28147 imitation insert: two ascending passes, no final word exchange.
-fn mac(key: &[u8; 32], plain: &[u8]) -> Result<[u8; 4]> {
+pub(super) fn mac(key: &[u8; 32], plain: &[u8]) -> Result<[u8; 4]> {
     let s = Gost28147::expand_dke(&DEFAULT_DKE).map_err(|_| Error::Key)?;
     Ok(mac_with_table(key, plain, &s))
 }

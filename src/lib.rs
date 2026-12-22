@@ -21,6 +21,9 @@ pub mod iit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[cfg(feature = "keys")]
+    #[error("invalid encrypted packet, key or signature")]
+    InvalidPacket,
     #[cfg(feature = "asice")]
     #[error("certificate reported revoked")]
     Revoked,

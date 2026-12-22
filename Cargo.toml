@@ -1,6 +1,6 @@
 [package]
 name = "ua-kep"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
@@ -9,7 +9,7 @@ description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E, RSA,
 
 [features]
 default = ["pure-rust", "asice", "keys"]
-keys = ["pure-rust", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
+keys = ["pure-rust","dep:serde_json", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
 online = ["asice", "dep:ureq"]
 asice = ["dep:serde", "dep:serde_json", "dep:webpki", "dep:rustls-pki-types","dep:sha1","pure-rust","dep:zip","dep:roxmltree","dep:x509-ocsp","dep:x509-tsp"]
 pure-rust = ["dep:serde", "dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:pkcs1", "dep:sha2", "dep:tc_dstu4145", "dep:tc_dsa", "dep:tc_bigint", "dep:tc_ec_key", "dep:tc_ec_core", "dep:tc_f2m_curve", "dep:gost94", "dep:kupyna", "dep:hex-literal", "dep:rand"]

@@ -8,7 +8,9 @@ use p256::pkcs8::{DecodePrivateKey, PrivateKeyInfo};
 use x509_cert::spki::AlgorithmIdentifierOwned as Algorithm;
 use zeroize::Zeroizing;
 
+mod envelope;
 mod key6;
+pub use envelope::BankIdPacket;
 mod pfx;
 
 const PBES2: Oid = Oid::new_unwrap("1.2.840.113549.1.5.13");
@@ -204,7 +206,15 @@ impl KeyStore {
         cert: &Certificate,
         hash: crate::DigestAlgorithm,
     ) -> Result<PureRust> {
-        if self.algorithm != KeyAlgorithm::Dstu4145 {
+        let scalar = self.dstu_scalar(cert)?;
+        crate::dstu::Public::parse(&cert.tbs_certificate.subject_public_key_info)?
+            .matched_key(scalar)?;
+        PureRust::dstu_signer(cert.clone(), scalar, hash)
+    }
+    fn dstu_scalar(&self, cert: &Certificate) -> Result<&[u8]> {
+        if self.algorithm != KeyAlgorithm::Dstu4145
+            || cert.tbs_certificate.subject_public_key_info.algorithm.oid != crate::dstu::LE
+        {
             return Err(Error::Unsupported);
         }
         let info = PrivateKeyInfo::from_der(&self.key)?;
@@ -220,9 +230,7 @@ impl KeyStore {
         if crate::dstu::domain(pub_params)?.1 != size {
             return Err(Error::Key);
         }
-        crate::dstu::Public::parse(&cert.tbs_certificate.subject_public_key_info)?
-            .matched_key(&info.private_key[..size])?;
-        PureRust::dstu_signer(cert.clone(), &info.private_key[..size], hash)
+        info.private_key.get(..size).ok_or(Error::Key)
     }
 }
 
