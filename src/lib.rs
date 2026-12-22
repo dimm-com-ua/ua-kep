@@ -1,0 +1,112 @@
+//! CMS signatures. Integrity verification alone never establishes qualified status.
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use cms::{content_info::ContentInfo, signed_data::SignedData};
+pub use der::{Decode, DecodePem};
+use der::{Encode, asn1::ObjectIdentifier};
+pub use x509_cert::Certificate;
+
+#[cfg(feature = "asice")]
+pub mod asice;
+#[cfg(feature = "pure-rust")]
+mod dstu;
+#[cfg(feature = "pure-rust")]
+mod pure;
+#[cfg(feature = "pure-rust")]
+pub use pure::{DigestAlgorithm, PureRust, VerifiedContent};
+#[cfg(feature = "iit")]
+pub mod iit;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[cfg(feature = "asice")]
+    #[error("trust validation: {0}")]
+    Trust(&'static str),
+    #[cfg(feature = "asice")]
+    #[error("certificate path: {0}")]
+    Path(#[from] webpki::Error),
+    #[cfg(feature = "asice")]
+    #[error("invalid or unsupported ASiC-E package: {0}")]
+    Package(&'static str),
+    #[cfg(feature = "asice")]
+    #[error("ZIP: {0}")]
+    Zip(#[from] zip::result::ZipError),
+    #[cfg(feature = "asice")]
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid ASN.1: {0}")]
+    Der(#[from] der::Error),
+    #[error("unsupported signature profile or algorithm")]
+    Unsupported,
+    #[error("invalid private key or certificate mismatch")]
+    Key,
+    #[error("no signing key loaded")]
+    NoKey,
+    #[error("signature or signed attributes do not match")]
+    InvalidSignature,
+    #[cfg(feature = "iit")]
+    #[error("IIT SDK session already in use or poisoned")]
+    IitBusy,
+    #[cfg(feature = "iit")]
+    #[error("IIT bridge unavailable: {0}")]
+    Bridge(#[from] libloading::Error),
+    #[cfg(feature = "iit")]
+    #[error("IIT operation failed with code {0}")]
+    Iit(std::ffi::c_ulong),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A provider never switches implementations after a failed operation.
+pub trait Provider {
+    fn sign_detached(&self, data: &[u8]) -> Result<Vec<u8>>;
+    /// Providers may include a signed XML MIME type for ASiC-E.
+    #[cfg(feature = "asice")]
+    fn sign_manifest(&self, xml: &[u8]) -> Result<Vec<u8>> {
+        self.sign_detached(xml)
+    }
+    /// Success means integrity only. Check trust, identity and qualification separately.
+    fn verify_detached(&self, data: &[u8], signature: &[u8]) -> Result<()>;
+}
+
+const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
+
+/// Parse a single-signer detached DER or Base64 container. All fields are untrusted.
+pub fn inspect(signature: &[u8]) -> Result<SignedData> {
+    let signed = parse_cms(signature)?;
+    if signed.encap_content_info.econtent.is_some() {
+        return Err(Error::Unsupported);
+    }
+    Ok(signed)
+}
+
+fn parse_cms(signature: &[u8]) -> Result<SignedData> {
+    use base64::Engine;
+    let decoded;
+    let der = if signature.first() == Some(&0x30) {
+        signature
+    } else {
+        let encoded: Vec<_> = signature
+            .iter()
+            .copied()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect();
+        decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| Error::Unsupported)?;
+        &decoded
+    };
+    let container = ContentInfo::from_der(der)?;
+    if container.content_type != SIGNED_DATA {
+        return Err(Error::Unsupported);
+    }
+    let signed: SignedData = container.content.decode_as()?;
+    if signed.encap_content_info.econtent_type != DATA
+        || signed.signer_infos.0.len() != 1
+        || signed.to_der()? != container.content.to_der()?
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(signed)
+}

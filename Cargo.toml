@@ -1,0 +1,58 @@
+[package]
+name = "ua-kep"
+version = "0.1.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+exclude = [".samples/**", ".DS_Store"]
+description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E, ECDSA and DSTU 4145 verification"
+
+[features]
+default = ["pure-rust", "asice"]
+online = ["asice", "dep:ureq"]
+asice = ["dep:serde", "dep:serde_json", "dep:webpki", "dep:rustls-pki-types","dep:sha1","pure-rust","dep:zip","dep:roxmltree","dep:x509-ocsp","dep:x509-tsp"]
+pure-rust = ["dep:p256", "dep:sha2", "dep:tc_dstu4145", "dep:tc_dsa", "dep:tc_bigint", "dep:tc_ec_key", "dep:tc_ec_core", "dep:tc_f2m_curve", "dep:gost94", "dep:kupyna", "dep:hex-literal", "dep:rand"]
+dstu-sign = ["pure-rust", "dep:zeroize"]
+iit = ["dep:libloading"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+webpki = { package = "rustls-webpki", version = "0.103.15", default-features = false, features = ["std"], optional = true }
+rustls-pki-types = { version = "1.15", optional = true }
+sha1 = { version = "0.10", features = ["oid"], optional = true }
+ureq = { version = "3.2", default-features = false, features = ["rustls"], optional = true }
+zip = { version = "9.6", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+roxmltree = { version = "0.21", optional = true }
+x509-ocsp = { version = "0.2", features = ["builder"], optional = true }
+x509-tsp = { version = "0.1", optional = true }
+zeroize = { version = "1", optional = true }
+rand = { version = "0.10", optional = true }
+base64 = "0.22"
+tc_dstu4145 = { version = "0.1.0", optional = true }
+tc_dsa = { version = "0.1", optional = true }
+tc_bigint = { version = "0.1", optional = true }
+tc_ec_key = { version = "0.1", optional = true }
+tc_ec_core = { version = "0.1", optional = true }
+tc_f2m_curve = { version = "0.1", optional = true }
+gost94 = { version = "0.11", optional = true }
+kupyna = { version = "0.1", optional = true }
+hex-literal = { version = "1", optional = true }
+cms = "0.2.3"
+der = { version = "0.7", features = ["derive", "pem"] }
+x509-cert = "0.2.5"
+thiserror = "2"
+p256 = { version = "0.13", optional = true, features = ["ecdsa"] }
+sha2 = { version = "0.10", features = ["oid"], optional = true }
+libloading = { version = "0.8", optional = true }
+
+[[example]]
+name = "verify"
+required-features = ["pure-rust"]
+
+[[example]]
+name = "asice"
+required-features = ["asice"]
+
+[[example]]
+name = "trust"
+required-features = ["online"]

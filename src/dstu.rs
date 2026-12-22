@@ -1,0 +1,147 @@
+//! Ukrainian DSTU 4145 little-endian encoding and polynomial-basis domains.
+use super::*;
+use der::asn1::{Any, OctetString};
+use hex_literal::hex;
+use tc_bigint::{ArrayEncoding, PaddedBigUint};
+use tc_dsa::{Dsa, DsaInit, RandomDsaKCalculator};
+use tc_dstu4145::{Dstu4145Curve, Dstu4145Signer};
+use tc_ec_core::{BinaryFieldElement, Curve, FieldElement};
+use tc_ec_key::EcPublicKey;
+use tc_f2m_curve::{F2mCtCurve, F2mCtPoint, named_curves::*};
+
+pub(crate) const LE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1");
+pub(crate) const WITH_KUPYNA: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1");
+pub(crate) const GOST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.2.1");
+pub(crate) const KUPYNA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.2.2.1");
+const CURVE6: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.6");
+const CURVE9: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.9");
+// Exact DER of the explicit polynomial-basis curve 6. Never accept arbitrary domains.
+const EXPLICIT6: &[u8] = &hex!(
+    "307530070202010102010c020100
+042110bee3db6aea9e1f86578c45c12594ff942394a7d738f9187e6515017294f4ce01
+022100800000000000000000000000000000006759213af182e987d3e17714907d470d
+0421b60fd2d8dce8a93423c6101bca91c47a007e6c300b26cd556c9b0e7d20ef292a00"
+);
+const DKE: &[u8] = &hex!(
+    "A9D6EB45F13C708280C4967B231F5EADF658EBA4C037291D38D96BF025CA4E17
+F8E9720DC615B43A28975F0BC1DEA36438B564EA2C179FD0123E6DB8FAC57904"
+);
+
+#[derive(der::Sequence)]
+struct Parameters {
+    curve: Any,
+    dke: Option<OctetString>,
+}
+
+pub(crate) struct Public {
+    curve: F2mCtCurve,
+    point: Vec<u8>,
+    size: usize,
+}
+
+impl Public {
+    pub fn parse(cert: &Certificate) -> Result<Self> {
+        let spki = &cert.tbs_certificate.subject_public_key_info;
+        let params: Parameters = spki
+            .algorithm
+            .parameters
+            .as_ref()
+            .ok_or(Error::Unsupported)?
+            .decode_as()?;
+        if params.dke.is_some_and(|v| v.as_bytes() != DKE) {
+            return Err(Error::Unsupported);
+        }
+        let (curve, size) =
+            if params.curve == Any::encode_from(&CURVE6)? || params.curve.to_der()? == EXPLICIT6 {
+                (DSTU4145_257.ct_curve(), 32)
+            } else if params.curve == Any::encode_from(&CURVE9)? {
+                (DSTU4145_431.ct_curve(), 54)
+            } else {
+                return Err(Error::Unsupported);
+            };
+        let raw = spki.subject_public_key.as_bytes().ok_or(Error::Key)?;
+        let mut point = OctetString::from_der(raw)?.as_bytes().to_vec();
+        point.reverse();
+        if point.len() != curve.field_element_encoding_length() {
+            return Err(Error::Key);
+        }
+        Ok(Self { curve, point, size })
+    }
+
+    // DSTU 4145 §6.10 uses trace bits, unlike SEC1 compression.
+    fn decompress(&self) -> Result<F2mCtPoint<'_>> {
+        let c = &self.curve;
+        let bit = self.point.last().ok_or(Error::Key)? & 1;
+        let one = c.one();
+        let mut x = c.element(&self.point).ok_or(Error::Key)?;
+        if x.trace() != c.a().trace() {
+            x = x.add(&one);
+        }
+        let inv = x.square().invert().ok_or(Error::Key)?;
+        let beta = x.add(c.a()).add(&c.b().multiply(&inv));
+        if beta.trace() != 0 {
+            return Err(Error::Key);
+        }
+        let mut z = beta.half_trace();
+        if z.trace() != bit {
+            z = z.add(&one);
+        }
+        let mut xb = vec![0; self.point.len()];
+        let mut yb = xb.clone();
+        x.encode_to(&mut xb);
+        x.multiply(&z).encode_to(&mut yb);
+        c.create_point(&xb, &yb).map_err(|_| Error::Key)
+    }
+
+    fn generator(&self) -> F2mCtPoint<'_> {
+        if self.size == 32 {
+            DSTU4145_257.ct_generator(&self.curve)
+        } else {
+            DSTU4145_431.ct_generator(&self.curve)
+        }
+    }
+
+    #[cfg(feature = "dstu-sign")]
+    pub fn sign(&self, scalar: &[u8], digest: &[u8]) -> Result<Vec<u8>> {
+        use tc_ec_core::Point;
+        use tc_ec_key::EcPrivateKey;
+        if scalar.len() != self.size {
+            return Err(Error::Key);
+        }
+        let Ok(d) = PaddedBigUint::from_le(scalar);
+        let key = EcPrivateKey::<&F2mCtCurve>::new(self.generator(), d).map_err(|_| Error::Key)?;
+        if key.g().multiply(key.d()).negate() != self.decompress()? {
+            return Err(Error::Key);
+        }
+        let mut signer = Dstu4145Signer::new(RandomDsaKCalculator::new(rand::rng()));
+        signer.init(&key).map_err(|_| Error::Key)?;
+        let (r, s) = signer.generate_signature(digest).map_err(|_| Error::Key)?;
+        let mut signature = Vec::with_capacity(2 * self.size);
+        for part in [r, s] {
+            // tc_bigint pads to machine words. CMS uses fixed-width little-endian halves.
+            let bytes: Vec<u8> = part.to_le();
+            signature.extend_from_slice(bytes.get(..self.size).ok_or(Error::Key)?);
+        }
+        self.verify(digest, &signature)?;
+        Ok(signature)
+    }
+
+    pub fn verify(&self, digest: &[u8], signature: &[u8]) -> Result<()> {
+        if signature.len() != self.size * 2 {
+            return Err(Error::InvalidSignature);
+        }
+        let g = self.generator();
+        let key =
+            EcPublicKey::<&F2mCtCurve>::new(g, &self.decompress()?).map_err(|_| Error::Key)?;
+        let mut verifier = Dstu4145Signer::new(RandomDsaKCalculator::new(rand::rng()));
+        verifier.init(&key).map_err(|_| Error::Key)?;
+        let (r, s) = signature.split_at(self.size);
+        let Ok(r) = PaddedBigUint::from_le(r);
+        let Ok(s) = PaddedBigUint::from_le(s);
+        match verifier.verify_signature(digest, &r, &s) {
+            Ok(true) => Ok(()),
+            _ => Err(Error::InvalidSignature),
+        }
+    }
+}
