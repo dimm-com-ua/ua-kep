@@ -1,6 +1,10 @@
-//! Explicit trust policy for ECDSA P-256 ASiC-E packages. No implicit network I/O.
+//! Explicit trust policy for ASiC-E packages. No implicit network I/O.
+mod archive;
+pub use archive::ArchiveStatus;
 mod catalog;
+mod list;
 pub use catalog::{Authority, CaDirectory};
+pub use list::TrustedList;
 mod path;
 mod revocation;
 mod services;
@@ -31,10 +35,13 @@ pub struct TrustStore {
     roots: Vec<Certificate>,
     local: Vec<Certificate>,
     directory: CaDirectory,
+    lists: Vec<TrustedList>,
 }
 /// A successful validation under the explicit trust store and this module's policy.
 pub struct Validation {
     pub timestamp_unix: u64,
+    pub archive_times: Vec<u64>,
+    pub qualification: crate::report::Qualification,
     /// Leaf first, then intermediates and finally the configured trust anchor.
     pub signer_path: Vec<Certificate>,
     pub tsa_path: Vec<Certificate>,
@@ -84,12 +91,15 @@ fn certificates(bytes: &[u8]) -> Result<Vec<Certificate>> {
 impl TrustStore {
     pub fn new(roots: Vec<Certificate>) -> Result<Self> {
         if roots.is_empty() || roots.iter().any(|c| !path::issuer_of(c, c)) {
-            return Err(Error::Trust("expected explicit self-signed P-256 roots"));
+            return Err(Error::Trust(
+                "expected explicit self-signed roots with supported algorithms",
+            ));
         }
         Ok(Self {
             roots,
             local: Vec::new(),
             directory: CaDirectory::default(),
+            lists: vec![],
         })
     }
 
@@ -114,6 +124,31 @@ impl TrustStore {
         let mut store = Self::new(roots)?;
         store.local = candidates;
         Ok(store)
+    }
+
+    /// Verify attached DER CMS with embedded timestamp and validation evidence.
+    pub fn validate_attached(&self, signature: &[u8], crls: &[Vec<u8>]) -> Result<Validation> {
+        self.attached(signature, crls, None)
+    }
+
+    /// Resolve missing issuers and CRLs through the caller's explicit transport.
+    pub fn validate_attached_with(
+        &self,
+        signature: &[u8],
+        transport: &dyn Transport,
+    ) -> Result<Validation> {
+        self.attached(signature, &[], Some(transport))
+    }
+    fn attached(
+        &self,
+        signature: &[u8],
+        crls: &[Vec<u8>],
+        transport: Option<&dyn Transport>,
+    ) -> Result<Validation> {
+        let (verified, material) = super::verify_attached(signature)?;
+        let mut ctx = Context::from_parts(self, signature, material, transport)?;
+        ctx.crls.extend_from_slice(crls);
+        ctx.validate(&verified.certificate)
     }
 
     /// Check a detached DER CMS (including certificate-values/revocation-values)
@@ -297,6 +332,8 @@ impl<'a> Context<'a> {
         }
         Ok(Validation {
             timestamp_unix: at,
+            archive_times: vec![],
+            qualification: self.store.qualification(&signer_path, at, self.now),
             signer_path,
             tsa_path,
             crls: self.crls.clone(),
@@ -306,3 +343,6 @@ impl<'a> Context<'a> {
 
 #[cfg(all(test, feature = "online"))]
 mod live;
+
+#[cfg(test)]
+mod offline;

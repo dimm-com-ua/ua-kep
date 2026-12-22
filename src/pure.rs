@@ -1,3 +1,5 @@
+pub(crate) mod multiple;
+pub(crate) mod rsa_cms;
 use super::*;
 use cms::{
     cert::{CertificateChoices, IssuerAndSerialNumber},
@@ -7,6 +9,7 @@ use cms::{
     },
 };
 use der::asn1::{Any, OctetString, SetOfVec};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::{
     ecdsa::{
         Signature, SigningKey, VerifyingKey,
@@ -14,6 +17,8 @@ use p256::{
     },
     pkcs8::{DecodePrivateKey, DecodePublicKey},
 };
+use rsa::pkcs8::DecodePublicKey as _;
+pub use rsa_cms::RsaScheme;
 use sha2::{Digest, Sha256};
 use x509_cert::{
     attr::{Attribute, Attributes},
@@ -21,6 +26,13 @@ use x509_cert::{
 };
 
 const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+const SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
+const SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
+const ECDSA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.3");
+const ECDSA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.4");
+pub(crate) const P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
+pub(crate) const P521: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.35");
+pub(crate) const EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
 const ECDSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
 const CONTENT: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.3");
 const DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
@@ -51,25 +63,31 @@ fn algorithm(oid: ObjectIdentifier) -> AlgorithmIdentifierOwned {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum DigestAlgorithm {
     Sha256,
+    Sha384,
+    Sha512,
     Gost34311,
     Kupyna256,
 }
 
 impl DigestAlgorithm {
-    fn oid(self) -> ObjectIdentifier {
+    pub(crate) fn oid(self) -> ObjectIdentifier {
         match self {
             Self::Sha256 => SHA256,
+            Self::Sha384 => SHA384,
+            Self::Sha512 => SHA512,
             Self::Gost34311 => dstu::GOST,
             Self::Kupyna256 => dstu::KUPYNA,
         }
     }
-    fn hash(self, data: &[u8]) -> Vec<u8> {
+    pub(crate) fn hash(self, data: &[u8]) -> Vec<u8> {
         use gost94::Digest as _;
         match self {
             Self::Sha256 => Sha256::digest(data).to_vec(),
+            Self::Sha384 => sha2::Sha384::digest(data).to_vec(),
+            Self::Sha512 => sha2::Sha512::digest(data).to_vec(),
             Self::Gost34311 => gost94::Gost94UA::digest(data).to_vec(),
             Self::Kupyna256 => kupyna::Kupyna256::digest(data).to_vec(),
         }
@@ -102,11 +120,16 @@ fn attributes(
     data: &[u8],
     cert: &Certificate,
     hash: DigestAlgorithm,
-    content_type: ObjectIdentifier,
+    content_type: Option<ObjectIdentifier>,
 ) -> Result<Attributes> {
     let mut attrs = Attributes::new();
+    if let Some(oid) = content_type {
+        attrs.insert(Attribute {
+            oid: CONTENT,
+            values: SetOfVec::from_iter([Any::encode_from(&oid)?])?,
+        })?;
+    }
     for (oid, value) in [
-        (CONTENT, Any::encode_from(&content_type)?),
         (
             DIGEST,
             Any::encode_from(&OctetString::new(hash.hash(data))?)?,
@@ -126,12 +149,18 @@ fn attributes(
 
 enum PrivateKey {
     P256(SigningKey),
+    P384(p384::ecdsa::SigningKey),
+    P521(p521::ecdsa::SigningKey),
+    Rsa(Box<rsa::PrivateKey>, RsaScheme, DigestAlgorithm),
     #[cfg(feature = "dstu-sign")]
     Dstu(zeroize::Zeroizing<Vec<u8>>, DigestAlgorithm),
 }
 
 enum PublicKey {
     P256(VerifyingKey),
+    P384(p384::ecdsa::VerifyingKey),
+    P521(p521::ecdsa::VerifyingKey),
+    Rsa(rsa::PublicKey),
     Dstu(Box<dstu::Public>),
 }
 
@@ -140,6 +169,7 @@ pub struct VerifiedContent {
     pub content: Vec<u8>,
     pub certificate: Certificate,
     pub digest: DigestAlgorithm,
+    pub signature_oid: String,
 }
 
 /// Uses an explicitly pinned certificate for both signing and verification.
@@ -151,15 +181,7 @@ pub struct PureRust {
 
 impl PureRust {
     pub fn verifier(cert: Certificate) -> Result<Self> {
-        let spki = &cert.tbs_certificate.subject_public_key_info;
-        let public = if spki.algorithm.oid == dstu::LE {
-            PublicKey::Dstu(Box::new(dstu::Public::parse(&cert)?))
-        } else {
-            PublicKey::P256(
-                VerifyingKey::from_public_key_der(&spki.to_der()?)
-                    .map_err(|_| Error::Unsupported)?,
-            )
-        };
+        let public = PublicKey::parse(&cert.tbs_certificate.subject_public_key_info)?;
         Ok(Self {
             cert,
             public,
@@ -167,15 +189,56 @@ impl PureRust {
         })
     }
 
-    /// Unencrypted P-256 PKCS#8 DER. The caller owns and clears the input buffer.
+    /// Unencrypted EC or RSA PKCS#8 DER. RSA defaults to PSS/SHA-256. The caller owns and clears the input buffer.
     pub fn signer(cert: Certificate, pkcs8: &[u8]) -> Result<Self> {
         let mut provider = Self::verifier(cert)?;
-        let key = SigningKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Key)?;
-        if !matches!(&provider.public, PublicKey::P256(p) if key.verifying_key() == p) {
-            return Err(Error::Key);
-        }
-        provider.key = Some(PrivateKey::P256(key));
+        provider.key = Some(match &provider.public {
+            PublicKey::P256(p) => {
+                let key = SigningKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Key)?;
+                if key.verifying_key() != p {
+                    return Err(Error::Key);
+                }
+                PrivateKey::P256(key)
+            }
+            PublicKey::P384(p) => {
+                let key = p384::ecdsa::SigningKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Key)?;
+                if key.verifying_key() != p {
+                    return Err(Error::Key);
+                }
+                PrivateKey::P384(key)
+            }
+            PublicKey::P521(p) => {
+                let secret = p521::SecretKey::from_pkcs8_der(pkcs8).map_err(|_| Error::Key)?;
+                let key = p521::ecdsa::SigningKey::from_slice(&secret.to_bytes())
+                    .map_err(|_| Error::Key)?;
+                if p521::ecdsa::VerifyingKey::from(&key).to_encoded_point(false)
+                    != p.to_encoded_point(false)
+                {
+                    return Err(Error::Key);
+                }
+                PrivateKey::P521(key)
+            }
+            PublicKey::Rsa(p) => {
+                let key = rsa_cms::private(pkcs8)?;
+                if &key.to_public_key() != p {
+                    return Err(Error::Key);
+                }
+                PrivateKey::Rsa(Box::new(key), RsaScheme::Pss, DigestAlgorithm::Sha256)
+            }
+            PublicKey::Dstu(_) => return Err(Error::Unsupported),
+        });
         Ok(provider)
+    }
+
+    /// Select RSA padding and SHA-2 explicitly. Never switches on failure.
+    pub fn with_rsa_scheme(mut self, scheme: RsaScheme, hash: DigestAlgorithm) -> Result<Self> {
+        scheme.identifier(hash)?;
+        let Some(PrivateKey::Rsa(_, mode, digest)) = &mut self.key else {
+            return Err(Error::Unsupported);
+        };
+        *mode = scheme;
+        *digest = hash;
+        Ok(self)
     }
 
     /// Experimental only. Accepts a raw fixed-width little-endian test scalar.
@@ -184,10 +247,15 @@ impl PureRust {
     #[cfg(feature = "dstu-sign")]
     pub fn dstu_signer(cert: Certificate, scalar: &[u8], hash: DigestAlgorithm) -> Result<Self> {
         let mut provider = Self::verifier(cert)?;
-        if !matches!(provider.public, PublicKey::Dstu(_)) || hash == DigestAlgorithm::Sha256 {
+        if !matches!(provider.public, PublicKey::Dstu(_))
+            || !matches!(
+                hash,
+                DigestAlgorithm::Gost34311 | DigestAlgorithm::Kupyna256
+            )
+        {
             return Err(Error::Unsupported);
         }
-        if !matches!(scalar.len(), 32 | 54) {
+        if !matches!(scalar.len(), 32 | 39 | 46 | 54) {
             return Err(Error::Key);
         }
         provider.key = Some(PrivateKey::Dstu(
@@ -216,23 +284,33 @@ struct AlgorithmProtection {
 }
 
 impl PureRust {
-    fn sign_cms(&self, data: &[u8], manifest: bool) -> Result<Vec<u8>> {
+    fn sign_info(&self, data: &[u8], manifest: bool, counter: bool) -> Result<SignerInfo> {
         let key = self.key.as_ref().ok_or(Error::NoKey)?;
         let hash = match key {
             PrivateKey::P256(_) => DigestAlgorithm::Sha256,
+            PrivateKey::P384(_) => DigestAlgorithm::Sha384,
+            PrivateKey::P521(_) => DigestAlgorithm::Sha512,
+            PrivateKey::Rsa(_, _, hash) => *hash,
             #[cfg(feature = "dstu-sign")]
             PrivateKey::Dstu(_, hash) => *hash,
         };
-        let mut attrs = attributes(data, &self.cert, hash, DATA)?;
+        let mut attrs = attributes(data, &self.cert, hash, (!counter).then_some(DATA))?;
+        let signature_algorithm = match key {
+            PrivateKey::P256(_) => algorithm(ECDSA),
+            PrivateKey::P384(_) => algorithm(ECDSA384),
+            PrivateKey::P521(_) => algorithm(ECDSA512),
+            PrivateKey::Rsa(_, scheme, _) => scheme.identifier(hash)?,
+            #[cfg(feature = "dstu-sign")]
+            PrivateKey::Dstu(_, _) => algorithm(if hash == DigestAlgorithm::Gost34311 {
+                dstu::LE
+            } else {
+                dstu::WITH_KUPYNA
+            }),
+        };
         if manifest {
-            let signature = match hash {
-                DigestAlgorithm::Sha256 => ECDSA,
-                DigestAlgorithm::Gost34311 => dstu::LE,
-                DigestAlgorithm::Kupyna256 => dstu::WITH_KUPYNA,
-            };
             let protection = AlgorithmProtection {
                 digest: algorithm(hash.oid()),
-                signature: algorithm(signature),
+                signature: signature_algorithm.clone(),
             };
             let now = der::asn1::UtcTime::from_system_time(std::time::SystemTime::now())?;
             for (oid, value) in [
@@ -253,22 +331,26 @@ impl PureRust {
             }
         }
         let bytes = attrs.to_der()?;
-        let (oid, signature) = match key {
+        let signature = match key {
             PrivateKey::P256(key) => {
                 let sig: Signature = key.try_sign(&bytes).map_err(|_| Error::Key)?;
-                (ECDSA, sig.to_der().as_bytes().to_vec())
+                sig.to_der().as_bytes().to_vec()
             }
+            PrivateKey::P384(key) => {
+                let sig: p384::ecdsa::Signature = key.try_sign(&bytes).map_err(|_| Error::Key)?;
+                sig.to_der().as_bytes().to_vec()
+            }
+            PrivateKey::P521(key) => {
+                let sig: p521::ecdsa::Signature = key.try_sign(&bytes).map_err(|_| Error::Key)?;
+                sig.to_der().as_bytes().to_vec()
+            }
+            PrivateKey::Rsa(key, scheme, _) => scheme.sign(key, hash, &bytes)?,
             #[cfg(feature = "dstu-sign")]
             PrivateKey::Dstu(scalar, _) => {
                 let PublicKey::Dstu(public) = &self.public else {
                     return Err(Error::Key);
                 };
-                let oid = if hash == DigestAlgorithm::Gost34311 {
-                    dstu::LE
-                } else {
-                    dstu::WITH_KUPYNA
-                };
-                (oid, public.sign(scalar, &hash.hash(&bytes))?)
+                public.sign(scalar, &hash.hash(&bytes))?
             }
         };
         let signer = SignerInfo {
@@ -276,16 +358,24 @@ impl PureRust {
             sid: self.sid(),
             digest_alg: algorithm(hash.oid()),
             signed_attrs: Some(attrs),
-            signature_algorithm: algorithm(oid),
+            signature_algorithm,
             signature: OctetString::new(signature)?,
             unsigned_attrs: None,
         };
+        Ok(signer)
+    }
+    fn sign_cms(&self, data: &[u8], manifest: bool, attached: bool) -> Result<Vec<u8>> {
+        let signer = self.sign_info(data, manifest, false)?;
         let signed = SignedData {
             version: CmsVersion::V1,
-            digest_algorithms: SetOfVec::from_iter([algorithm(hash.oid())])?,
+            digest_algorithms: SetOfVec::from_iter([signer.digest_alg.clone()])?,
             encap_content_info: EncapsulatedContentInfo {
                 econtent_type: DATA,
-                econtent: None,
+                econtent: if attached {
+                    Some(Any::encode_from(&OctetString::new(data)?)?)
+                } else {
+                    None
+                },
             },
             certificates: Some(CertificateSet(SetOfVec::from_iter([
                 CertificateChoices::Certificate(self.cert.clone()),
@@ -303,11 +393,11 @@ impl PureRust {
 
 impl Provider for PureRust {
     fn sign_detached(&self, data: &[u8]) -> Result<Vec<u8>> {
-        self.sign_cms(data, false)
+        self.sign_cms(data, false, false)
     }
     #[cfg(feature = "asice")]
     fn sign_manifest(&self, xml: &[u8]) -> Result<Vec<u8>> {
-        self.sign_cms(xml, true)
+        self.sign_cms(xml, true, false)
     }
     fn verify_detached(&self, data: &[u8], signature: &[u8]) -> Result<()> {
         self.verify(data, &inspect(signature)?).map(|_| ())
@@ -347,6 +437,21 @@ impl PureRust {
             _ => return Err(Error::Unsupported),
         };
         let signer = signed.signer_infos.0.get(0).ok_or(Error::Unsupported)?;
+        let cert = Self::find_certificate(&signed, signer)?;
+        let verifier = Self::verifier(cert.clone())?;
+        let digest = verifier.verify(&data, &signed)?;
+        Ok(VerifiedContent {
+            content: data,
+            certificate: verifier.cert,
+            signature_oid: signer.signature_algorithm.oid.to_string(),
+            digest,
+        })
+    }
+
+    fn find_certificate<'a>(
+        signed: &'a SignedData,
+        signer: &SignerInfo,
+    ) -> Result<&'a Certificate> {
         let SignerIdentifier::IssuerAndSerialNumber(id) = &signer.sid else {
             return Err(Error::Unsupported);
         };
@@ -369,30 +474,49 @@ impl PureRust {
         if certs.next().is_some() {
             return Err(Error::Key);
         }
-        let verifier = Self::verifier(cert.clone())?;
-        let digest = verifier.verify(&data, &signed)?;
-        Ok(VerifiedContent {
-            content: data,
-            certificate: verifier.cert,
-            digest,
-        })
+        Ok(cert)
     }
-
     fn verify(&self, data: &[u8], signed: &SignedData) -> Result<DigestAlgorithm> {
         let signer = signed.signer_infos.0.get(0).ok_or(Error::Unsupported)?;
+        if signed.digest_algorithms.len() != 1 || multiple::has_counters(signer) {
+            return Err(Error::Unsupported);
+        }
+        self.verify_info(data, signed, signer, false)
+    }
+    fn verify_info(
+        &self,
+        data: &[u8],
+        signed: &SignedData,
+        signer: &SignerInfo,
+        counter: bool,
+    ) -> Result<DigestAlgorithm> {
         let hash = match (&self.public, signer.signature_algorithm.oid) {
             (PublicKey::P256(_), ECDSA) => DigestAlgorithm::Sha256,
+            (PublicKey::P384(_), ECDSA384) => DigestAlgorithm::Sha384,
+            (PublicKey::P521(_), ECDSA512) => DigestAlgorithm::Sha512,
+            (PublicKey::Rsa(_), _) => rsa_cms::digest(signer)?,
             (PublicKey::Dstu(_), dstu::LE) => DigestAlgorithm::Gost34311,
             (PublicKey::Dstu(_), dstu::WITH_KUPYNA) => DigestAlgorithm::Kupyna256,
             _ => return Err(Error::Unsupported),
+        };
+        // RFC 5754 section 2: accept absent or NULL SHA-2 digest parameters.
+        let valid_digest = |a: &AlgorithmIdentifierOwned| {
+            a.oid == hash.oid()
+                && a.parameters.as_ref().is_none_or(|p| {
+                    matches!(
+                        hash,
+                        DigestAlgorithm::Sha256 | DigestAlgorithm::Sha384 | DigestAlgorithm::Sha512
+                    ) && p.is_null()
+                })
         };
         if !matches!(
             signed.version,
             CmsVersion::V1 | CmsVersion::V3 | CmsVersion::V5
         ) || signer.version != CmsVersion::V1
-            || signed.digest_algorithms != SetOfVec::from_iter([algorithm(hash.oid())])?
-            || signer.digest_alg != algorithm(hash.oid())
-            || signer.signature_algorithm.parameters.is_some()
+            || (!counter && !signed.digest_algorithms.iter().any(valid_digest))
+            || !valid_digest(&signer.digest_alg)
+            || (!matches!(self.public, PublicKey::Rsa(_))
+                && signer.signature_algorithm.parameters.is_some())
         {
             return Err(Error::Unsupported);
         }
@@ -400,6 +524,12 @@ impl PureRust {
             return Err(Error::InvalidSignature);
         }
         let attrs = signer.signed_attrs.as_ref().ok_or(Error::Unsupported)?;
+        if attrs
+            .iter()
+            .any(|a| a.oid == multiple::COUNTER || counter && a.oid == CONTENT)
+        {
+            return Err(Error::InvalidSignature);
+        }
         let mut protected = attrs.iter().filter(|attr| attr.oid == PROTECTION);
         if let Some(attr) = protected.next() {
             let expected = AlgorithmProtection {
@@ -417,7 +547,7 @@ impl PureRust {
             data,
             &self.cert,
             hash,
-            signed.encap_content_info.econtent_type,
+            (!counter).then_some(signed.encap_content_info.econtent_type),
         )?
         .iter()
         {
@@ -444,14 +574,95 @@ impl PureRust {
         }
         let bytes = attrs.to_der()?;
         let sig = signer.signature.as_bytes();
-        match &self.public {
+        self.public.verify_bytes(
+            hash,
+            signer.signature_algorithm.oid == rsa_cms::PSS,
+            &bytes,
+            sig,
+        )?;
+        Ok(hash)
+    }
+}
+
+impl PublicKey {
+    fn parse(spki: &x509_cert::spki::SubjectPublicKeyInfoOwned) -> Result<Self> {
+        let public = if spki.algorithm.oid == dstu::LE {
+            PublicKey::Dstu(Box::new(dstu::Public::parse(spki)?))
+        } else if spki.algorithm.oid == rsa_cms::RSA {
+            let key =
+                rsa::PublicKey::from_public_key_der(&spki.to_der()?).map_err(|_| Error::Key)?;
+            rsa_cms::check_size(&key)?;
+            PublicKey::Rsa(key)
+        } else if spki.algorithm.oid == EC
+            && spki.algorithm.parameters == Some(Any::encode_from(&P384)?)
+        {
+            PublicKey::P384(
+                p384::ecdsa::VerifyingKey::from_public_key_der(&spki.to_der()?)
+                    .map_err(|_| Error::Key)?,
+            )
+        } else if spki.algorithm.oid == EC
+            && spki.algorithm.parameters == Some(Any::encode_from(&P521)?)
+        {
+            let point =
+                p521::PublicKey::from_public_key_der(&spki.to_der()?).map_err(|_| Error::Key)?;
+            PublicKey::P521(
+                p521::ecdsa::VerifyingKey::from_sec1_bytes(
+                    point.to_encoded_point(false).as_bytes(),
+                )
+                .map_err(|_| Error::Key)?,
+            )
+        } else {
+            PublicKey::P256(
+                VerifyingKey::from_public_key_der(&spki.to_der()?)
+                    .map_err(|_| Error::Unsupported)?,
+            )
+        };
+        Ok(public)
+    }
+    fn verify_bytes(
+        &self,
+        hash: DigestAlgorithm,
+        pss: bool,
+        bytes: &[u8],
+        sig: &[u8],
+    ) -> Result<()> {
+        match self {
             PublicKey::P256(key) => {
                 let signature = Signature::from_der(sig).map_err(|_| Error::InvalidSignature)?;
-                key.verify(&bytes, &signature)
+                key.verify(bytes, &signature)
                     .map_err(|_| Error::InvalidSignature)?;
             }
-            PublicKey::Dstu(key) => key.verify(&hash.hash(&bytes), sig)?,
+            PublicKey::P384(key) => {
+                let signature =
+                    p384::ecdsa::Signature::from_der(sig).map_err(|_| Error::InvalidSignature)?;
+                key.verify(bytes, &signature)
+                    .map_err(|_| Error::InvalidSignature)?;
+            }
+            PublicKey::P521(key) => {
+                let signature =
+                    p521::ecdsa::Signature::from_der(sig).map_err(|_| Error::InvalidSignature)?;
+                key.verify(bytes, &signature)
+                    .map_err(|_| Error::InvalidSignature)?;
+            }
+            PublicKey::Rsa(key) => rsa_cms::verify_bytes(key, pss, hash, bytes, sig)?,
+            PublicKey::Dstu(key) => key.verify(&hash.hash(bytes), sig)?,
         }
-        Ok(hash)
+        Ok(())
+    }
+}
+#[cfg(feature = "asice")]
+pub(crate) fn verify_pki(
+    spki: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    hash: DigestAlgorithm,
+    pss: bool,
+    msg: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    let public = PublicKey::parse(spki)?;
+    if let PublicKey::Dstu(_) = public {
+        let value = OctetString::from_der(signature)?;
+        public.verify_bytes(hash, false, msg, value.as_bytes())
+    } else {
+        public.verify_bytes(hash, pss, msg, signature)
     }
 }

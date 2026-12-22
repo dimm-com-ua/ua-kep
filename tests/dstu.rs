@@ -58,16 +58,23 @@ fn ukrainian_cms() {
 #[test]
 fn detached_round_trip() {
     use tc_ec_core::{BinaryFieldElement, FieldElement, Point};
-    use tc_f2m_curve::named_curves::DSTU4145_431;
-    let curve = DSTU4145_431.ct_curve();
-    let point = DSTU4145_431.ct_generator(&curve).negate().normalize();
-    let x = point.x().unwrap();
-    let y = point.y().unwrap();
-    let mut q = vec![0; 54];
-    x.encode_to(&mut q);
-    q.reverse();
-    q[0] = (q[0] & !1) | y.multiply(&x.invert().unwrap()).trace();
-    round_trip(9, q, 54);
+    use tc_f2m_curve::named_curves::*;
+    macro_rules! check {
+        ($domain:ident,$index:expr,$size:expr) => {{
+            let curve = $domain.ct_curve();
+            let point = $domain.ct_generator(&curve).negate().normalize();
+            let x = point.x().unwrap();
+            let y = point.y().unwrap();
+            let mut q = vec![0; $size];
+            x.encode_to(&mut q);
+            q.reverse();
+            q[0] = (q[0] & !1) | y.multiply(&x.invert().unwrap()).trace();
+            round_trip($index, q, $size);
+        }};
+    }
+    check!(DSTU4145_307, 7, 39);
+    check!(DSTU4145_367, 8, 46);
+    check!(DSTU4145_431, 9, 54);
     round_trip(
         6,
         hex_literal::hex!("b70fd2d8dce8a93423c6101bca91c47a007e6c300b26cd556c9b0e7d20ef292a00")
@@ -94,6 +101,22 @@ fn round_trip(index: u8, q: Vec<u8>, size: usize) {
     let mut scalar = vec![0u8; size];
     scalar[0] = 1;
     for hash in [DigestAlgorithm::Gost34311, DigestAlgorithm::Kupyna256] {
+        #[cfg(feature = "keys")]
+        let provider = {
+            let der = cert
+                .tbs_certificate
+                .subject_public_key_info
+                .algorithm
+                .to_der()
+                .unwrap();
+            let alg = x509_cert::spki::AlgorithmIdentifierRef::from_der(&der).unwrap();
+            let pkcs8 = p256::pkcs8::PrivateKeyInfo::new(alg, &scalar)
+                .to_der()
+                .unwrap();
+            let store = ua_kep::keys::KeyStore::open(&pkcs8, None).unwrap();
+            store.dstu_signer(&cert, hash).unwrap()
+        };
+        #[cfg(not(feature = "keys"))]
         let provider = PureRust::dstu_signer(cert.clone(), &scalar, hash).unwrap();
         let sig = provider.sign_detached(b"document").unwrap();
         let result = PureRust::verify_embedded(&sig, Some(b"document")).unwrap();

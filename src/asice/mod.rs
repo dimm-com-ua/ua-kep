@@ -279,3 +279,14 @@ impl Package {
 pub fn verify_detached(document: &[u8], signature: &[u8]) -> Result<VerifiedContent> {
     evidence::verify(signature, document).map(|(content, _)| content)
 }
+
+pub(crate) fn verify_attached(signature: &[u8]) -> Result<(VerifiedContent, Evidence)> {
+    if signature.len() > MAX_DATA + MAX_SIG {
+        return Err(Error::Trust("input size limit"));
+    }
+    let (verified, material) = evidence::verify_cms(signature, None)?;
+    if verified.content.len() > MAX_DATA || signature.len() - verified.content.len() > MAX_SIG {
+        return Err(Error::Trust("input size limit"));
+    }
+    Ok((verified, material))
+}

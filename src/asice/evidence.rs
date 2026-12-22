@@ -28,15 +28,15 @@ const OTHER: Tag = Tag::ContextSpecific {
 // cms 0.2.3 models otherRevInfoFormat as AlgorithmIdentifier. RFC 5652 §10.2.1
 // actually stores a bare OID. Keep those choices lossless, reuse all other CMS types.
 #[derive(der::Sequence)]
-struct Envelope {
+pub(super) struct Envelope {
     version: CmsVersion,
     digest_algorithms: DigestAlgorithmIdentifiers,
     encap_content_info: EncapsulatedContentInfo,
     #[asn1(context_specific = "0", tag_mode = "IMPLICIT")]
-    certificates: CertificateSet,
+    pub(super) certificates: CertificateSet,
     #[asn1(context_specific = "1", tag_mode = "IMPLICIT", optional = "true")]
-    revocations: Option<SetOfVec<Any>>,
-    signer_infos: SignerInfos,
+    pub(super) revocations: Option<SetOfVec<Any>>,
+    pub(super) signer_infos: SignerInfos,
 }
 
 #[derive(der::Sequence)]
@@ -55,6 +55,13 @@ pub struct Evidence {
 }
 
 fn parse(bytes: &[u8]) -> Result<Envelope> {
+    let env = parse_cms_envelope(bytes)?;
+    if env.encap_content_info.econtent.is_some() {
+        return Err(Error::Unsupported);
+    }
+    Ok(env)
+}
+pub(super) fn parse_cms_envelope(bytes: &[u8]) -> Result<Envelope> {
     let info = ContentInfo::from_der(bytes)?;
     if info.content_type != SIGNED_DATA {
         return Err(Error::Unsupported);
@@ -63,7 +70,6 @@ fn parse(bytes: &[u8]) -> Result<Envelope> {
     if env.to_der()? != info.content.to_der()?
         || env.signer_infos.0.len() != 1
         || env.encap_content_info.econtent_type != DATA
-        || env.encap_content_info.econtent.is_some()
         || !matches!(
             (env.version, &env.revocations),
             (CmsVersion::V1, None) | (CmsVersion::V5, Some(_))
@@ -117,7 +123,25 @@ pub(super) fn token_details(value: &Any) -> Result<(Certificate, TstInfo)> {
 
 fn check_token(value: &Any, signature: &[u8]) -> Result<()> {
     let (_, tst) = token_details(value)?;
-    if tst.message_imprint != imprint(signature)? {
+    let imprint = tst.message_imprint;
+    let alg = imprint.hash_algorithm;
+    let hash = [
+        DigestAlgorithm::Sha256,
+        DigestAlgorithm::Sha384,
+        DigestAlgorithm::Sha512,
+        DigestAlgorithm::Gost34311,
+        DigestAlgorithm::Kupyna256,
+    ]
+    .into_iter()
+    .find(|h| h.oid() == alg.oid)
+    .ok_or(Error::Unsupported)?;
+    if tst.version != TspVersion::V1
+        || tst.extensions.iter().flatten().any(|e| e.critical)
+        || alg.parameters.is_some_and(|p| !p.is_null())
+    {
+        return Err(Error::Unsupported);
+    }
+    if imprint.hashed_message.as_bytes() != hash.hash(signature) {
         return Err(Error::InvalidSignature);
     }
     Ok(())
@@ -162,7 +186,7 @@ fn legacy(env: &Envelope) -> Result<RevocationValues> {
 }
 
 pub(super) fn crls(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
-    let env = parse(bytes)?;
+    let env = parse_cms_envelope(bytes)?;
     let mut out = Vec::new();
     for item in env
         .revocations
@@ -179,7 +203,13 @@ pub(super) fn crls(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
 }
 
 pub(super) fn verify(bytes: &[u8], manifest: &[u8]) -> Result<(VerifiedContent, Evidence)> {
-    let env = parse(bytes)?;
+    verify_cms(bytes, Some(manifest))
+}
+pub(super) fn verify_cms(
+    bytes: &[u8],
+    original: Option<&[u8]>,
+) -> Result<(VerifiedContent, Evidence)> {
+    let env = parse_cms_envelope(bytes)?;
     let mut evidence = Evidence::default();
     let signer = env.signer_infos.0.get(0).ok_or(Error::Unsupported)?;
     if let Some(value) = unsigned(&env, TIMESTAMP)? {
@@ -225,9 +255,7 @@ pub(super) fn verify(bytes: &[u8], manifest: &[u8]) -> Result<(VerifiedContent, 
             }
             for single in basic.tbs_response_data.responses {
                 if single.cert_id.serial_number == id.serial_number {
-                    if !matches!(single.cert_status, x509_ocsp::CertStatus::Good(_)) {
-                        return Err(Error::Package("negative OCSP status for signer serial"));
-                    }
+                    // Only the trust layer authenticates the responder, full CertID and status.
                     covers_signer = true;
                 }
             }
@@ -246,7 +274,7 @@ pub(super) fn verify(bytes: &[u8], manifest: &[u8]) -> Result<(VerifiedContent, 
             crls: None,
             signer_infos: env.signer_infos,
         },
-        Some(manifest),
+        original,
     )?;
     for choice in env.certificates.0.iter() {
         if let CertificateChoices::Certificate(c) = choice {
@@ -407,6 +435,17 @@ pub(super) fn legacy_values(package: &super::Package) -> Result<Vec<u8>> {
     )])?);
     env.revocations = None;
     env.signer_infos = SignerInfos(SetOfVec::from_iter([signer])?);
+    Ok(ContentInfo {
+        content_type: SIGNED_DATA,
+        content: Any::encode_from(&env)?,
+    }
+    .to_der()?)
+}
+
+#[cfg(test)]
+pub(super) fn attached_fixture(bytes: &[u8], doc: &[u8]) -> Result<Vec<u8>> {
+    let mut env = parse(bytes)?;
+    env.encap_content_info.econtent = Some(Any::encode_from(&OctetString::new(doc)?)?);
     Ok(ContentInfo {
         content_type: SIGNED_DATA,
         content: Any::encode_from(&env)?,

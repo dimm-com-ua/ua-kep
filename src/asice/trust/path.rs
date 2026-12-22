@@ -1,22 +1,25 @@
 use super::*;
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+
 use rustls_pki_types::{
     CertificateDer, InvalidSignature, SignatureVerificationAlgorithm, UnixTime,
-    alg_id::{self, AlgorithmIdentifier},
 };
 use x509_cert::{
     ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage},
     spki::AlgorithmIdentifierOwned,
 };
 
+use crate::{DigestAlgorithm::*, dstu};
+use hex_literal::hex;
+use rustls_pki_types::alg_id::*;
+use x509_cert::spki::SubjectPublicKeyInfoOwned;
 #[derive(Debug)]
-struct P256;
-impl SignatureVerificationAlgorithm for P256 {
+struct Profile(AlgorithmIdentifier, AlgorithmIdentifier, DigestAlgorithm);
+impl SignatureVerificationAlgorithm for Profile {
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::ECDSA_P256
+        self.0
     }
     fn signature_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::ECDSA_SHA256
+        self.1
     }
     fn verify_signature(
         &self,
@@ -24,14 +27,98 @@ impl SignatureVerificationAlgorithm for P256 {
         msg: &[u8],
         sig: &[u8],
     ) -> std::result::Result<(), InvalidSignature> {
-        let key = VerifyingKey::from_sec1_bytes(key).map_err(|_| InvalidSignature)?;
-        key.verify(
-            msg,
-            &Signature::from_der(sig).map_err(|_| InvalidSignature)?,
-        )
-        .map_err(|_| InvalidSignature)
+        let algorithm = Any::new(der::Tag::Sequence, self.0.as_ref())
+            .and_then(|a| a.decode_as())
+            .map_err(|_| InvalidSignature)?;
+        let spki = SubjectPublicKeyInfoOwned {
+            algorithm,
+            subject_public_key: der::asn1::BitString::from_bytes(key)
+                .map_err(|_| InvalidSignature)?,
+        };
+        let pss = [RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512].contains(&self.1);
+        crate::pure::verify_pki(&spki, self.2, pss, msg, sig).map_err(|_| InvalidSignature)
     }
 }
+
+// WebPKI requires static AlgorithmIdentifier contents (without the outer SEQUENCE).
+const LE: AlgorithmIdentifier =
+    AlgorithmIdentifier::from_slice(&hex!("060b2a86240201010101030101"));
+const KUPYNA: AlgorithmIdentifier =
+    AlgorithmIdentifier::from_slice(&hex!("060c2a8624020101010103060101"));
+const fn key_id<const N: usize>(curve: &[u8], dke: bool) -> [u8; N] {
+    let mut out = [0; N];
+    let length = curve.len() + if dke { 66 } else { 0 };
+    let mut i = 0;
+    let le = hex!("060b2a86240201010101030101");
+    while i < le.len() {
+        out[i] = le[i];
+        i += 1;
+    }
+    out[i] = 0x30;
+    i += 1;
+    if length >= 256 {
+        out[i] = 0x82;
+        out[i + 1] = (length >> 8) as u8;
+        i += 2;
+    } else if length >= 128 {
+        out[i] = 0x81;
+        i += 1;
+    }
+    out[i] = length as u8;
+    i += 1;
+    let mut j = 0;
+    while j < curve.len() {
+        out[i] = curve[j];
+        i += 1;
+        j += 1;
+    }
+    if dke {
+        out[i] = 4;
+        out[i + 1] = 64;
+        i += 2;
+        j = 0;
+        while j < dstu::DKE.len() {
+            out[i] = dstu::DKE[j];
+            i += 1;
+            j += 1;
+        }
+    }
+    assert!(i == N);
+    out
+}
+macro_rules! domain {
+    ($curve:expr,$dke:literal) => {{
+        const LEN: usize = $curve.len() + if $dke { 66 } else { 0 };
+        const ID: [u8; LEN + 15 + (LEN >= 128) as usize + (LEN >= 256) as usize] =
+            key_id($curve, $dke);
+        AlgorithmIdentifier::from_slice(&ID)
+    }};
+}
+macro_rules! profiles {
+ ($($domain:expr),*) => {static PROFILES:&[&Profile]=&[
+ &Profile(ECDSA_P256,ECDSA_SHA256,Sha256),
+ &Profile(ECDSA_P384,ECDSA_SHA384,Sha384),
+ &Profile(ECDSA_P521,ECDSA_SHA512,Sha512),
+ &Profile(RSA_ENCRYPTION,RSA_PKCS1_SHA256,Sha256),
+ &Profile(RSA_ENCRYPTION,RSA_PKCS1_SHA384,Sha384),
+ &Profile(RSA_ENCRYPTION,RSA_PKCS1_SHA512,Sha512),
+ &Profile(RSA_ENCRYPTION,RSA_PSS_SHA256,Sha256),
+ &Profile(RSA_ENCRYPTION,RSA_PSS_SHA384,Sha384),
+ &Profile(RSA_ENCRYPTION,RSA_PSS_SHA512,Sha512),
+ $(&Profile(domain!($domain,false),LE,Gost34311),
+ &Profile(domain!($domain,true),LE,Gost34311),
+ &Profile(domain!($domain,false),KUPYNA,Kupyna256),
+ &Profile(domain!($domain,true),KUPYNA,Kupyna256),)*
+ ];};
+}
+profiles!(
+    dstu::EXPLICIT6,
+    dstu::EXPLICIT9,
+    &hex!("060d2a862402010101010301010206"),
+    &hex!("060d2a862402010101010301010207"),
+    &hex!("060d2a862402010101010301010208"),
+    &hex!("060d2a862402010101010301010209")
+);
 
 pub(super) fn verify(
     cert: &Certificate,
@@ -39,18 +126,21 @@ pub(super) fn verify(
     body: &[u8],
     sig: &der::asn1::BitString,
 ) -> Result<()> {
-    if alg.oid != ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2") || alg.parameters.is_some() {
-        return Err(Error::Unsupported);
-    }
-    let der = CertificateDer::from(cert.to_der()?);
-    webpki::EndEntityCert::try_from(&der)?.verify_signature(
-        &P256,
-        body,
-        sig.as_bytes().ok_or(Error::InvalidSignature)?,
-    )?;
-    Ok(())
+    let spki = &cert.tbs_certificate.subject_public_key_info;
+    let key = Any::encode_from(&spki.algorithm)?;
+    let signature = Any::encode_from(alg)?;
+    let profile = PROFILES
+        .iter()
+        .find(|p| p.0.as_ref() == key.value() && p.1.as_ref() == signature.value())
+        .ok_or(Error::Unsupported)?;
+    profile
+        .verify_signature(
+            spki.subject_public_key.as_bytes().ok_or(Error::Key)?,
+            body,
+            sig.as_bytes().ok_or(Error::InvalidSignature)?,
+        )
+        .map_err(|_| Error::InvalidSignature)
 }
-
 pub(super) fn issuer_of(c: &Certificate, issuer: &Certificate) -> bool {
     let t = &c.tbs_certificate;
     t.issuer == issuer.tbs_certificate.subject
@@ -137,7 +227,10 @@ pub(super) fn path(
         .map(encode)
         .collect::<der::Result<Vec<_>>>()?;
     let selected = ee.verify_for_usage(
-        &[&P256],
+        &PROFILES
+            .iter()
+            .map(|p| *p as &dyn SignatureVerificationAlgorithm)
+            .collect::<Vec<_>>(),
         &anchors,
         &intermediates,
         UnixTime::since_unix_epoch(std::time::Duration::from_secs(at)),

@@ -21,6 +21,8 @@ pub(super) fn matches_id(id: &CertId, issuer: &Certificate, cert: &Certificate) 
     let mut expected = match id.hash_algorithm.oid.to_string().as_str() {
         "1.3.14.3.2.26" => CertId::from_cert::<Sha1>(issuer, cert),
         "2.16.840.1.101.3.4.2.1" => CertId::from_cert::<Sha256>(issuer, cert),
+        "2.16.840.1.101.3.4.2.2" => CertId::from_cert::<sha2::Sha384>(issuer, cert),
+        "2.16.840.1.101.3.4.2.3" => CertId::from_cert::<sha2::Sha512>(issuer, cert),
         _ => return Err(Error::Unsupported),
     }
     .map_err(|_| Error::Trust("invalid CertID"))?;
@@ -165,7 +167,7 @@ impl Context<'_> {
                     return Err(Error::Unsupported);
                 }
                 if entry.serial_number == cert.tbs_certificate.serial_number {
-                    return Err(Error::Trust("certificate listed on CRL"));
+                    return revocation_at(entry.revocation_date.to_unix_duration().as_secs(), at);
                 }
             }
             found = true;
@@ -218,8 +220,17 @@ impl Context<'_> {
                     return Err(Error::Trust("OCSP outside evidence window"));
                 }
                 self.authenticate_ocsp(&b, issuer, produced)?;
-                if !matches!(s.cert_status, CertStatus::Good(_)) {
-                    return Err(Error::Trust("revoked or unknown certificate"));
+                match s.cert_status {
+                    CertStatus::Good(_) => (),
+                    CertStatus::Revoked(ref info) => {
+                        return revocation_at(
+                            info.revocation_time.0.to_unix_duration().as_secs(),
+                            at,
+                        );
+                    }
+                    CertStatus::Unknown(_) => {
+                        return Err(Error::Trust("unknown certificate status"));
+                    }
                 }
                 found = true;
             }
@@ -254,5 +265,16 @@ impl Context<'_> {
         let result = self.status(cert, issuer, at, true);
         self.collect = true;
         result
+    }
+}
+
+// A later revocation alone proves neither validity nor revocation at the earlier instant.
+fn revocation_at(revoked: u64, at: u64) -> Result<()> {
+    if revoked <= at {
+        Err(Error::Revoked)
+    } else {
+        Err(Error::Trust(
+            "later revocation requires historical evidence",
+        ))
     }
 }

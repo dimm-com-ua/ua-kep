@@ -15,15 +15,21 @@ pub(crate) const WITH_KUPYNA: ObjectIdentifier =
 pub(crate) const GOST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.2.1");
 pub(crate) const KUPYNA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.2.2.1");
 const CURVE6: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.6");
+const CURVE7: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.7");
+const CURVE8: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.8");
 const CURVE9: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.9");
 // Exact DER of the explicit polynomial-basis curve 6. Never accept arbitrary domains.
-const EXPLICIT6: &[u8] = &hex!(
+pub(crate) const EXPLICIT6: &[u8] = &hex!(
     "307530070202010102010c020100
 042110bee3db6aea9e1f86578c45c12594ff942394a7d738f9187e6515017294f4ce01
 022100800000000000000000000000000000006759213af182e987d3e17714907d470d
 0421b60fd2d8dce8a93423c6101bca91c47a007e6c300b26cd556c9b0e7d20ef292a00"
 );
-const DKE: &[u8] = &hex!(
+// Explicit polynomial-basis curve 9 (431 bits), including its compressed generator.
+pub(crate) const EXPLICIT9: &[u8] = &hex!(
+    "3081bc300f020201af30090201010201030201050201010436f3ca40c669a4da173149ca12c32dae186b53ac6bc6365997deaeae8ad2d888f9bfd53401694ef9c4273d8cfe6dc28f706a0f4910ce0302363fffffffffffffffffffffffffffffffffffffffffffffffffffffba3175458009a8c0a724f02f81aa8a1fcbaf80d90c7a95110504cf04367c857c94c5433bfd991e17c22684065850a9a249ed7bc249ae5a4e878689f872ef7ad524082ec3038e9aede7ba6ba13381d979ba621a"
+);
+pub(crate) const DKE: &[u8] = &hex!(
     "A9D6EB45F13C708280C4967B231F5EADF658EBA4C037291D38D96BF025CA4E17
 F8E9720DC615B43A28975F0BC1DEA36438B564EA2C179FD0123E6DB8FAC57904"
 );
@@ -41,25 +47,13 @@ pub(crate) struct Public {
 }
 
 impl Public {
-    pub fn parse(cert: &Certificate) -> Result<Self> {
-        let spki = &cert.tbs_certificate.subject_public_key_info;
-        let params: Parameters = spki
-            .algorithm
-            .parameters
-            .as_ref()
-            .ok_or(Error::Unsupported)?
-            .decode_as()?;
-        if params.dke.is_some_and(|v| v.as_bytes() != DKE) {
-            return Err(Error::Unsupported);
-        }
-        let (curve, size) =
-            if params.curve == Any::encode_from(&CURVE6)? || params.curve.to_der()? == EXPLICIT6 {
-                (DSTU4145_257.ct_curve(), 32)
-            } else if params.curve == Any::encode_from(&CURVE9)? {
-                (DSTU4145_431.ct_curve(), 54)
-            } else {
-                return Err(Error::Unsupported);
-            };
+    pub fn parse(spki: &x509_cert::spki::SubjectPublicKeyInfoOwned) -> Result<Self> {
+        let (curve, size) = domain(
+            spki.algorithm
+                .parameters
+                .as_ref()
+                .ok_or(Error::Unsupported)?,
+        )?;
         let raw = spki.subject_public_key.as_bytes().ok_or(Error::Key)?;
         let mut point = OctetString::from_der(raw)?.as_bytes().to_vec();
         point.reverse();
@@ -95,15 +89,14 @@ impl Public {
     }
 
     fn generator(&self) -> F2mCtPoint<'_> {
-        if self.size == 32 {
-            DSTU4145_257.ct_generator(&self.curve)
-        } else {
-            DSTU4145_431.ct_generator(&self.curve)
-        }
+        generator_for(&self.curve, self.size)
     }
 
     #[cfg(feature = "dstu-sign")]
-    pub fn sign(&self, scalar: &[u8], digest: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn matched_key(
+        &self,
+        scalar: &[u8],
+    ) -> Result<tc_ec_key::EcPrivateKey<&F2mCtCurve>> {
         use tc_ec_core::Point;
         use tc_ec_key::EcPrivateKey;
         if scalar.len() != self.size {
@@ -114,6 +107,11 @@ impl Public {
         if key.g().multiply(key.d()).negate() != self.decompress()? {
             return Err(Error::Key);
         }
+        Ok(key)
+    }
+    #[cfg(feature = "dstu-sign")]
+    pub fn sign(&self, scalar: &[u8], digest: &[u8]) -> Result<Vec<u8>> {
+        let key = self.matched_key(scalar)?;
         let mut signer = Dstu4145Signer::new(RandomDsaKCalculator::new(rand::rng()));
         signer.init(&key).map_err(|_| Error::Key)?;
         let (r, s) = signer.generate_signature(digest).map_err(|_| Error::Key)?;
@@ -143,5 +141,48 @@ impl Public {
             Ok(true) => Ok(()),
             _ => Err(Error::InvalidSignature),
         }
+    }
+}
+
+pub(crate) fn domain(params: &Any) -> Result<(F2mCtCurve, usize)> {
+    let params: Parameters = params.decode_as()?;
+    if params.dke.is_some_and(|v| v.as_bytes() != DKE) {
+        return Err(Error::Unsupported);
+    }
+    let (curve, size) = if params.curve == Any::encode_from(&CURVE6)?
+        || params.curve.to_der()? == EXPLICIT6
+    {
+        (DSTU4145_257.ct_curve(), 32)
+    } else if params.curve == Any::encode_from(&CURVE7)? {
+        (DSTU4145_307.ct_curve(), 39)
+    } else if params.curve == Any::encode_from(&CURVE8)? {
+        (DSTU4145_367.ct_curve(), 46)
+    } else if params.curve == Any::encode_from(&CURVE9)? || params.curve.to_der()? == EXPLICIT9 {
+        (DSTU4145_431.ct_curve(), 54)
+    } else {
+        return Err(Error::Unsupported);
+    };
+    Ok((curve, size))
+}
+
+#[cfg(feature = "keys")]
+pub(crate) fn validate_scalar(params: &Any, scalar: &[u8]) -> Result<usize> {
+    let (curve, size) = domain(params)?;
+    if scalar.len() < size || scalar.len() > size + 4 || scalar[size..].iter().any(|b| *b != 0) {
+        return Err(Error::Key);
+    }
+    let g = generator_for(&curve, size);
+    let Ok(d) = PaddedBigUint::from_le(&scalar[..size]);
+    tc_ec_key::EcPrivateKey::<&F2mCtCurve>::new(g, d).map_err(|_| Error::Key)?;
+    Ok(size)
+}
+
+fn generator_for(curve: &F2mCtCurve, size: usize) -> F2mCtPoint<'_> {
+    match size {
+        32 => DSTU4145_257.ct_generator(curve),
+        39 => DSTU4145_307.ct_generator(curve),
+        46 => DSTU4145_367.ct_generator(curve),
+        54 => DSTU4145_431.ct_generator(curve),
+        _ => unreachable!("domain checked on import"),
     }
 }

@@ -6,7 +6,7 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "0.1"
+ua-kep = "0.5"
 ```
 
 ## Verify a document
@@ -30,11 +30,68 @@ cargo run --example verify -- tests/data/test.cer tests/data/message.bin tests/d
 
 The certificate and private key under `tests/data` are public synthetic fixtures. Never use them for real documents.
 
+## Open a key in memory
+
+The default `keys` feature uses Rust code and requires no installed OpenSSL or IIT SDK. The API identifies the container from its contents. Use `None` for plaintext PKCS#8 and `Some(password)` for an encrypted key or a PFX. Use `Some("")` only for a PFX that was created with an empty password.
+
+```rust
+use ua_kep::{Provider, keys::KeyStore};
+
+fn sign_pfx(pfx: &[u8], password: &str, document: &[u8]) -> ua_kep::Result<Vec<u8>> {
+    let store = KeyStore::open(pfx, Some(password))?;
+    let signer = store.signer(None)?;
+    let cms = signer.sign_detached(document)?;
+    signer.verify_detached(document, &cms)?;
+    Ok(cms)
+}
+```
+
+| Input | Supported profile |
+| --- | --- |
+| PKCS#8 | DER and PEM, plaintext or PBES2 with PBKDF2 and AES-CBC |
+| PFX / P12 | DER PKCS#12 v3 with a mandatory MAC. PBES2/AES, legacy SHA-1/3DES and Ukrainian GOST profiles. SHA-1, SHA-256, SHA-384, SHA-512 and GOST 34.311 MACs. |
+| Key-6.dat | IIT StoreIIT with a verified four-byte MAC, or Ukrainian PBES2 with HMAC-GOST 34.311 and GOST 28147 CFB/OFB using DKE 1 |
+| Private keys | RSA, ECDSA P-256/P-384/P-521 and little-endian DSTU 4145 curves 6–9. DSTU signing remains experimental. |
+
+`KeyStore::open` requires exactly one supported private key. Use `KeyStore::open_all` for multiple PKCS#12 key bags. Inspect each entry's `format`, `algorithm()`, `bits()` and `certificates()`. Each entry carries the archive's untrusted certificates. A second key encoded inside vendor-specific private-key attributes is not separately extracted.
+
+For ECDSA and RSA, `signer(None)` requires exactly one matching certificate in the archive. Pass `signer(Some(&certificate))` to supply one explicitly. The caller must check certificate validity, purpose, trust and signing authority. Plain PKCS#8 and encrypted PKCS#8 without a MAC require independent key confirmation. For synthetic DSTU fixtures only, enable `dstu-sign` and call `dstu_signer(&certificate, digest)`. Never use production DSTU keys with this experimental backend.
+
+The import limit is 2 MiB per container, 64 KiB per PKCS#8 key, eight safes, eight private keys and 32 certificates. Unsupported algorithms, missing PFX MACs and invalid IIT check values fail closed. The caller owns the input buffers and should clear them after use. Stored private bytes are zeroized on drop. No guarantee is made about all allocator or dependency temporaries.
+
+## Structured verification reports
+
+```rust
+use ua_kep::report::{Status, VerificationReport};
+
+fn integrity_matches(document: &[u8], signature: &[u8]) -> bool {
+    let report = VerificationReport::cms(signature, Some(document));
+    report.integrity == Status::Valid
+}
+```
+
+Use `VerificationReport::cms(signature, None)` for attached CMS. For offline trust checks, call `VerificationReport::attached(signature, &store)`, `VerificationReport::detached(document, signature, &store)` with DER or `VerificationReport::asice(bytes, policy)` with `AsicPolicy::Lt(&store)` or `AsicPolicy::Xl(&store)`. Select `AsicPolicy::Integrity` when no store is available. The X-L policy never falls back to LT.
+
+Reports implement Serde serialization. They include the requested policy, document hash and size, signer identity and certificate fingerprint, separate integrity and trust statuses, and issue codes. Successful trust checks add the timestamp and chain fingerprints. The overall status stays `indeterminate` after an integrity-only check. A `valid` result applies only to the requested technical policy. `qualification_reason` describes a separate technical profile check. Reports include personal certificate information, so protect them accordingly.
+
+## Interoperability tests
+
+`cargo test --locked --lib offline_trust` exercises the mixed RSA-PSS/ECDSA hierarchy, authenticated OCSP, signed CRLs, historical service changes and public Ukrainian DSTU certificates. The parser smoke test uses fresh local snapshots named `.samples/ua.xml`, `.samples/dstu.xml` and `.samples/at.xml` from the [Ukrainian EC](https://czo.gov.ua/download/tl/TL-UA-EC.xml), [Ukrainian DSTU](https://czo.gov.ua/download/tl/TL-UA-DSTU.xml) and [Austrian](https://www.signatur.rtr.at/vertrauensliste.xml) feeds. Run `cargo test --locked --test trust_profiles -- --include-ignored` after downloading them. This optional parsing test does not authenticate live providers.
+
+`cargo test --locked` runs offline tests. Run `sh tests/interop.sh` from a checkout to also fetch public test data, verify SHA-256 pins in `tests/fixtures.txt`, and run the interoperability cases. GitHub Actions runs both on pushes and pull requests. Downloaded files remain under the excluded `.samples/` directory.
+
+- [Official Ukrainian CZO samples](https://czo.gov.ua/testexamples) cover 20 attached CMS combinations across DSTU, DSTU-7564, RSA and ECDSA. Tests check the original payload, signature, digest, report and rejection after a payload change. They do not certify the CAdES level or legal status.
+- [Public key-container fixtures](https://github.com/h0rn3t/uacrypto/tree/main/pki/testdata) exercise PBES2, a two-key Ukrainian PFX and an IIT example with a placeholder tag. The test rejects the placeholder, then supplies the fixed expected tag and checks the plaintext fingerprint. A separate MAC test uses the [UAPKI known-answer vector](https://github.com/specinfo-ua/UAPKI/blob/main/library/uapkic/src/gost28147.c).
+- The bundled encrypted PKCS#8, AES P12 and 3DES PFX files wrap the existing public test key with the password `example`. They were generated independently with the OpenSSL command-line tool. The library and test runner use no OpenSSL bindings.
+
+- The synthetic fixtures in `tests/data/v3` contain public test keys (P12 password `example`) and detached OpenSSL signatures. Run `cargo test --locked --test algorithms -- --include-ignored` with OpenSSL 3 installed to check interoperability in both directions. The CLI verifies CMS signatures only.
+
 ## Choose a provider
 
 | Cargo feature | Capabilities |
 | --- | --- |
-| `pure-rust` (default) | Sign with ECDSA P-256/SHA-256. Verify ECDSA and selected DSTU 4145-2002 signatures. |
+| `keys` (default) | Import PKCS#8, PFX/P12 and supported Key-6.dat containers. Enables `pure-rust`. |
+| `pure-rust` (default) | Sign and verify RSA and ECDSA. Verify selected DSTU 4145-2002 signatures. |
 | `asice` (default) | ASiC-E archives, detached DER CMS with LT evidence and offline trust validation. Enables `pure-rust`. |
 | `online` | Blocking HTTPS transport for evidence retrieval. Explicit opt-in. |
 | `dstu-sign` | Experimental DSTU signing with synthetic keys only. |
@@ -42,9 +99,30 @@ The certificate and private key under `tests/data` are public synthetic fixtures
 
 Providers implement `Provider`. The caller chooses a provider and failures propagate to the caller.
 
+### CMS signing profiles
+
+| Key | Supported signatures |
+| --- | --- |
+| ECDSA | P-256 with SHA-256, P-384 with SHA-384, P-521 with SHA-512 |
+| RSA (2048, 3072 or 4096 bits, rsaEncryption key) | PSS or PKCS#1 v1.5 with SHA-256, SHA-384 or SHA-512 |
+
+RSA defaults to PSS with SHA-256. PSS requires MGF1 with the same hash and a salt the length of the digest. For a recipient requiring PKCS#1 v1.5, select it explicitly before signing.
+
+```rust
+use ua_kep::{DigestAlgorithm, Provider, RsaScheme, keys::KeyStore};
+
+fn sign_rsa(store: &KeyStore, data: &[u8]) -> ua_kep::Result<Vec<u8>> {
+    store.signer(None)?
+        .with_rsa_scheme(RsaScheme::Pkcs1v15, DigestAlgorithm::Sha256)?
+        .sign_detached(data)
+}
+```
+
+The verified content and signer report expose the CMS signature algorithm OID in `signature_oid` alongside `digest`. These profiles also apply to CMS inside ASiC-E. The path validator also supports these key families.
+
 ### Sign with a P-256 key
 
-Supply a matching X.509 certificate and unencrypted PKCS#8 DER key. For PEM certificates use `DecodePem` and `Certificate::from_pem`. Clear the key buffer after import. The Rust provider does not open PFX or Key-6.dat containers.
+Supply a matching X.509 certificate and unencrypted PKCS#8 DER key. For PEM certificates use `DecodePem` and `Certificate::from_pem`. Clear the key buffer after import. Use the higher-level `KeyStore` API for encrypted containers.
 
 ```rust
 use ua_kep::{Certificate, Decode, Provider, PureRust};
@@ -59,13 +137,36 @@ fn sign(cert_der: &[u8], key_der: &[u8], data: &[u8]) -> ua_kep::Result<Vec<u8>>
 }
 ```
 
-The basic CMS reader accepts DER or whitespace-separated Base64, SignedData v1, one signer, issuer and serial number, and id-data. It checks the signed attributes including contentType, messageDigest and SigningCertificateV2. BER and multiple signers are unsupported. `inspect` only parses the container. For detached DER with additional evidence use `asice::verify_detached(document, signature)`.
+The basic CMS reader accepts DER or whitespace-separated Base64, SignedData v1, one signer, issuer and serial number, and id-data. It checks the signed attributes including contentType, messageDigest and SigningCertificateV2. Single-signer calls reject additional signers and countersignatures. BER is unsupported. `inspect` only parses the container. For detached DER with additional evidence use `asice::verify_detached(document, signature)`.
+
+### Multiple signatures and countersignatures
+
+Use `PureRust::sign_attached` to embed a document or `Provider::sign_detached` to keep it separate. Each co-signer signs the original bytes. A [CMS countersignature](https://www.rfc-editor.org/rfc/rfc5652#section-11.4) signs a selected signature value. CMS SET ordering does not prove signing order.
+
+```rust
+use ua_kep::{Provider, PureRust};
+
+fn approve(doc: &[u8], first: &PureRust, second: &PureRust, reviewer: &PureRust)
+    -> ua_kep::Result<Vec<u8>>
+{
+    let initial = first.sign_detached(doc)?;
+    let set = PureRust::check_signatures(&initial, Some(doc))?;
+    set.require_valid()?;
+    let target = set.signatures[0].id;
+    let both = second.co_sign(&initial, Some(doc))?;
+    reviewer.countersign(&both, Some(doc), target)
+}
+```
+
+Pass `None` for attached content. `check_signatures` returns individual checks even if a signature fails. Always call `require_valid()` and enforce your own expected signer and approval policy. A signature can be removed from an unprotected set. For JSON, `VerificationReport::cms` exposes signature IDs, parent IDs, certificate fingerprints and individual integrity in `signature_results` for multi-signature input.
+
+This is a CMS v1 integrity profile with embedded certificates, signed attributes and SigningCertificateV2. It allows 32 primary and 64 total signatures, checks four levels of countersignatures and creates countersignatures on primary signatures. Existing signatures are checked before and after each append. LT, X-L, LTA and ASiC-E trust APIs remain single-signer.
 
 ### Ukrainian DSTU signatures
 
-Supported parameters include little-endian DSTU 4145-2002 polynomial basis curves 6 (257 bits) and 9 (431 bits), plus a specific explicit encoding of curve 6. Hashes include GOST 34.311 with Gost94UA and DSTU 7564 Kupyna-256. Arbitrary parameters and custom substitution tables are rejected.
+Supported parameters include little-endian DSTU 4145-2002 polynomial basis curves 6 (257 bits), 7 (307 bits), 8 (367 bits) and 9 (431 bits), plus specific explicit encodings of curves 6 and 9. Hashes include GOST 34.311 with Gost94UA and DSTU 7564 Kupyna-256. Arbitrary parameters and custom substitution tables are rejected.
 
-Use `cargo test --features dstu-sign --test dstu` to exercise both curves and hashes. The optional `PureRust::dstu_signer` accepts a little-endian test scalar and `DigestAlgorithm::Kupyna256` or `DigestAlgorithm::Gost34311`. **Keep production keys out of this API.** The [backend](https://github.com/TomiCheng/tc_signer/blob/main/tc_dstu4145/src/signer.rs) documents platform-dependent timing limitations.
+Use `cargo test --features dstu-sign --test dstu detached_round_trip` to exercise four curves with both hashes. The optional `PureRust::dstu_signer` accepts a little-endian test scalar and `DigestAlgorithm::Kupyna256` or `DigestAlgorithm::Gost34311`. **Keep production keys out of this API.** The [backend](https://github.com/TomiCheng/tc_signer/blob/main/tc_dstu4145/src/signer.rs) documents platform-dependent timing limitations.
 
 ## Create and read ASiC-E
 
@@ -124,7 +225,7 @@ fn sign_lt(json: Vec<u8>, key: &dyn Provider, roots: Vec<Certificate>)
 }
 ```
 
-For existing signatures use `validate_with` or `validate_detached_with`. Save the returned CRLs and any missing issuer certificates for offline replay with `validate` or `validate_detached`. Historical signer and TSA OCSP responses must already be present. Fresh responses cannot establish historical status. For manual assembly pass a DER timestamp response, certificate chain and OCSP responses to `Evidence::from_responses`, then call `Package::with_evidence` and validate the result.
+For existing signatures use `validate_with`, `validate_attached_with` or `validate_detached_with`. Save the returned CRLs and any missing issuer certificates for offline replay with `validate`, `validate_attached` or `validate_detached`. Historical signer and TSA OCSP responses must already be present. Fresh responses cannot establish historical status. For manual assembly pass a DER timestamp response, certificate chain and OCSP responses to `Evidence::from_responses`, then call `Package::with_evidence` and validate the result.
 
 `Https::diia()` allows specific Diia and Ukrainian central certification authority endpoints. Configure exact service, URI and HTTPS destination triples with `Https::new` or implement `Transport`. Redirects are disabled. Limits are 15 seconds and 4 MiB per request, up to 20 requests for LT plus one more for X-L. The example uses two demonstration [CZO roots](https://czo.gov.ua/certificates). Review the fingerprints independently before deployment.
 
@@ -138,13 +239,43 @@ Call `store.complete(&base, &transport)` for LT evidence in CMS v5. Use `store.c
 
 Use `store.validate_xl(&package)` for offline checking of this specific Type 1 encoding. It requires the second timestamp, the same TSA certificate and the SHA-256 references generated for the signing path. The generic `validate` method only checks the common chain and status policy. Neither method asserts acceptance by a particular regulator.
 
+### Archive timestamps and renewal
+
+The SHA-256 archive profile implements ArchiveTimeStampV3 and ATSHashIndexV3 from [ETSI EN 319 122-1, clauses 5.5.2 and 5.5.3](https://www.etsi.org/deliver/etsi_en/319100_319199/31912201/01.03.01_60/en_31912201v010301p.pdf). Start with a validated LT signature. For an ASiC-E package, call `store.complete_lta(&lt, &transport)` and verify with `AsicPolicy::Lta(&store, &[])`.
+
+For attached or detached DER CMS, use `store.archive_request(signature, original, statuses)`. Submit the DER request to your TSA, retain the request and pass it together with the full DER response to `store.apply_archive(signature, original, request, response, statuses)`. Repeat to renew. Use `VerificationReport::lta(signature, original, &store, statuses)` to require at least one archive timestamp and inspect `archive_times`. Ordinary LT validation does not check the archive chain.
+
+This bounded profile requires the original TSA certificate, strictly increasing archive times and exact coverage of the original certificates, revocation objects, unsigned attribute values and earlier stamps. It accepts up to 16 archive timestamps. When original evidence no longer covers the archive TSA at a later instant, retain independent `ArchiveStatus` records alongside the document in chronological order. Supply the existing records for request generation and include the new record for application and replay. Empty entries use the embedded evidence. Automatic completion requires sufficient embedded evidence. TSA rollover and arbitrary evidence changes between renewals are outside this profile.
+
+### Pinned Ukrainian and European trusted lists
+
+Use national XML snapshots from the [Ukrainian CZO](https://czo.gov.ua/trustedlist) or an EU national authority. Versions 5 and 6 of UAlist and EUgeneric are supported with UTC timestamps in whole seconds. Obtain the exact file digest through an independent authenticated channel. Persist the latest accepted sequence per feed and use it as the minimum on refresh. Rebuild the store when replacing a snapshot.
+
+```rust
+use ua_kep::{Certificate, asice::trust::{TrustStore, TrustedList}};
+
+fn configure(roots: Vec<Certificate>, xml: &[u8], pin: [u8; 32], floor: u64)
+    -> ua_kep::Result<TrustStore>
+{
+    let list = TrustedList::pinned(xml, pin, "UA", floor)?;
+    TrustStore::new(roots)?.with_trusted_list(list)
+}
+```
+
+The parser checks the SHA-256 pin, territory, sequence and publication window. It does not authenticate XMLDSig, follow the EU list of lists or refresh feeds. List certificates are issuer candidates only. Explicitly provision the roots. A digest calculated from an untrusted download provides no authentication.
+
+After successful timestamp, path and status checks, the report evaluates a narrow qualified signature profile. The direct issuer must match one unambiguous granted CA/QC service for electronic signatures in the same list at certificate validity start and trusted timestamp time. The leaf must explicitly assert QC compliance, QSCD and the electronic signature type. Missing evidence, seals alone, conflicting history, stale snapshots and unsupported service qualifiers leave qualification indeterminate. A positive result describes these checks only. It cannot establish the exact signing time, legal effect, actual use of a particular device or a person's authority.
+
 ### Validation scope
 
-The ECDSA P-256/SHA-256 profile checks certificate signatures and validity at timestamp time, CA constraints, path length, key usage, EKU, timestamp signature and imprint, OCSP issuer hashes, responder identity, authorization and signature. TSA certificates require exclusive critical timeStamping EKU. Delegates without OCSP No Check require a full CRL. Intermediate CAs need suitable OCSP or full CRL evidence.
+Certificate, OCSP and CRL signatures share the Rust verification backend with CMS. Supported profiles include P-256/384/521 with their matching SHA-2 digests, RSA PKCS#1 v1.5 or PSS with the standard WebPKI identifiers, and little-endian DSTU 4145 with GOST or Kupyna. RFC 3161 signature imprints accept SHA-256/384/512, GOST 34.311 and Kupyna-256. The trusted timestamp provides the validation instant. A claimed CMS signing time alone is insufficient. A later revocation without conclusive historical evidence leaves trust indeterminate.
+
+
+The validator checks certificate signatures and validity at timestamp time, CA constraints, path length, key usage, EKU, timestamp signature and imprint, OCSP issuer hashes, responder identity, authorization and signature. TSA certificates require exclusive critical timeStamping EKU. Delegates without OCSP No Check require a full CRL. Intermediate CAs need suitable OCSP or full CRL evidence.
 
 Clock tolerance is 300 seconds. OCSP production must fall between five minutes before and 24 hours after the timestamp. Without nextUpdate, freshness is limited to one day. A full CRL must cover the event or be issued within the following 24 hours. Missing required evidence, revoked or unknown status and unsupported profiles fail validation.
 
-Evidence may be carried in CMS v5 or CAdES-X-L certificate-values and revocation-values. Scope excludes arbitrary third-party X-L encodings, LTA archive timestamps, historical qualified-service lists, general ETSI policy validation, DSTU or RSA chains, indirect CRLs and delta CRLs.
+Evidence may be carried in CMS v5 or CAdES-X-L certificate-values and revocation-values. Scope excludes arbitrary third-party X-L and LTA encodings, unrestricted ETSI policy evaluation, indirect CRLs and delta CRLs.
 
 ## IIT adapter
 

@@ -13,12 +13,17 @@ mod dstu;
 #[cfg(feature = "pure-rust")]
 mod pure;
 #[cfg(feature = "pure-rust")]
-pub use pure::{DigestAlgorithm, PureRust, VerifiedContent};
+pub use pure::multiple::{SignatureCheck, SignatureSet};
+#[cfg(feature = "pure-rust")]
+pub use pure::{DigestAlgorithm, PureRust, RsaScheme, VerifiedContent};
 #[cfg(feature = "iit")]
 pub mod iit;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[cfg(feature = "asice")]
+    #[error("certificate reported revoked")]
+    Revoked,
     #[cfg(feature = "asice")]
     #[error("trust validation: {0}")]
     Trust(&'static str),
@@ -82,6 +87,13 @@ pub fn inspect(signature: &[u8]) -> Result<SignedData> {
 }
 
 fn parse_cms(signature: &[u8]) -> Result<SignedData> {
+    let signed = parse_signed_data(signature)?;
+    if signed.signer_infos.0.len() != 1 {
+        return Err(Error::Unsupported);
+    }
+    Ok(signed)
+}
+fn parse_signed_data(signature: &[u8]) -> Result<SignedData> {
     use base64::Engine;
     let decoded;
     let der = if signature.first() == Some(&0x30) {
@@ -103,10 +115,15 @@ fn parse_cms(signature: &[u8]) -> Result<SignedData> {
     }
     let signed: SignedData = container.content.decode_as()?;
     if signed.encap_content_info.econtent_type != DATA
-        || signed.signer_infos.0.len() != 1
+        || signed.signer_infos.0.is_empty()
         || signed.to_der()? != container.content.to_der()?
     {
         return Err(Error::Unsupported);
     }
     Ok(signed)
 }
+
+#[cfg(feature = "keys")]
+pub mod keys;
+#[cfg(feature = "pure-rust")]
+pub mod report;

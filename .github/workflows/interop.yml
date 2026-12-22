@@ -1,0 +1,15 @@
+name: Pure Rust interoperability
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: cargo test --locked --features dstu-sign --test dstu detached_round_trip
+      - run: cargo test --locked --test algorithms openssl_verifies -- --ignored
+      - run: sh tests/interop.sh

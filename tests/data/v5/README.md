@@ -1,0 +1,1 @@
+The two synthetic OpenSSL RFC 3161 request/response pairs cover the v4 detached signature with its LT evidence and its first archive timestamp, respectively. A separate DER encoder computed the expected archive imprints. The OCSP response covers the synthetic archive TSA during both timestamps. These public test fixtures contain no private keys.
