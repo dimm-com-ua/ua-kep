@@ -6,7 +6,7 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "0.6.1"
+ua-kep = "0.6.2"
 ```
 
 ## Diia.Signature and Diia.Sharing callbacks
@@ -52,7 +52,52 @@ fn receive(receiver: &SharingReceiver<'_>, request_id: &str,
 
 This profile requires a signed `requestId` matching local state, `documentTypes` and `data` records containing `fileName`. Each type accepts an object or an array. The receiver rejects partial results, duplicates and missing or extra parts. The metadata links documents by type and filename. Those labels alone cannot exclude substitution of another valid PDF from the same issuer. Check signed identifiers or independent hashes where required. Retain request IDs for replay prevention and treat all returned bytes as sensitive.
 
-The profile allows up to 32 items. It excludes multi-sharing AES ZIP, vendor transport wrappers and separate user signature parts. The tests use synthetic CMS messages and public callback descriptions from [diia-php](https://github.com/grinchenkoedu/diia-php) and [go-diia](https://github.com/stremovskyy/go-diia). Live Diia compatibility has not been certified.
+The classic profile allows up to 32 items and excludes vendor transport wrappers. The tests use synthetic CMS messages and public callback descriptions from [diia-php](https://github.com/grinchenkoedu/diia-php) and [go-diia](https://github.com/stremovskyy/go-diia). Live Diia compatibility has not been certified.
+
+### Encrypted multi-sharing ZIP
+
+Version 0.6.2 enables the `multi-sharing` feature by default. Use the same
+`SharingReceiver` as for classic sharing. Load the expected IDs from a pending
+request in your application. Verify the encrypted `encodeData` field before
+requesting the archive password.
+
+```rust
+use ua_kep::{Certificate, diia::{SharingPacket, SharingReceiver}};
+
+fn multi(receiver: &SharingReceiver<'_>, request_id: &str, offer_id: &str,
+         encode_data: &str, zip_field: &str, user: &Certificate,
+         fetch_password: impl FnOnce(&str) -> ua_kep::Result<zeroize::Zeroizing<Vec<u8>>>)
+         -> ua_kep::Result<SharingPacket> {
+    let request = receiver.multi_sharing_request(request_id, offer_id, encode_data)?;
+    let password = fetch_password(&request.password_path())?;
+    request.open_base64(zip_field, &password, user)
+}
+```
+
+The example uses the `zeroize` crate for the caller's password buffer. Implement
+`fetch_password` with an authenticated GET against your configured Diia host
+and return the UTF-8 bytes of the JSON `password` value. Keep passwords and
+tokens out of logs. For decoded ZIP bytes use `request.open(bytes, &password, user)`.
+See the [go-diia multi-sharing example](https://pkg.go.dev/github.com/stremovskyy/go-diia/examples/multisharing)
+for the callback flow.
+
+The receiver matches the signed offer reference and checks optional request
+identifiers when present. Use the password for that specific offer, enforce
+one-time consumption and check any required signed business identifiers.
+Metadata may omit request IDs. A filename alone cannot bind a PDF to a request.
+
+Every entry must use WinZip AES-256. The receiver verifies the detached Diia
+seal on the original `metadata.json` and both the seal and the user's detached
+signature on every PDF. Supply independently trusted certificates for both
+roles and check validity and revocation in your application. Access the bytes
+through `pdf()`, `signed_cms()` and `user_signature()`. Detached signatures
+are returned as DER, including those supplied as Base64.
+
+The supported profile accepts complete, flat archives with up to 32 PDFs,
+16 MiB per PDF, 4 MiB per signature or metadata file and 64 MiB each for the
+archive and total expanded data. Extra entries, incomplete sets and ZIP
+comments are rejected. Tests use an independently generated synthetic archive.
+Live Diia callbacks have not been verified.
 
 ## Open a BankID customerCrypto envelope
 

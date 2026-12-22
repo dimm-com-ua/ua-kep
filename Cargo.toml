@@ -1,6 +1,6 @@
 [package]
 name = "ua-kep"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
@@ -8,7 +8,8 @@ exclude = [".samples/**", ".DS_Store"]
 description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E, RSA, ECDSA and DSTU 4145 verification"
 
 [features]
-default = ["pure-rust", "asice", "keys"]
+default = ["pure-rust", "asice", "keys", "multi-sharing"]
+multi-sharing = ["keys", "dep:zip", "zip/aes-crypto"]
 keys = ["pure-rust","dep:serde_json", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
 online = ["asice", "dep:ureq"]
 asice = ["dep:serde", "dep:serde_json", "dep:webpki", "dep:rustls-pki-types","dep:sha1","pure-rust","dep:zip","dep:roxmltree","dep:x509-ocsp","dep:x509-tsp"]

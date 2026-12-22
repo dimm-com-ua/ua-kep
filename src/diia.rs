@@ -6,6 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use x509_cert::ext::pkix::KeyUsage;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "multi-sharing")]
+mod multi;
+#[cfg(feature = "multi-sharing")]
+pub use multi::MultiSharingRequest;
+
 const MAX_ITEMS: usize = 32;
 const MAX_TOTAL: usize = 64 * 1024 * 1024;
 fn valid_name(s: &str) -> bool {
@@ -108,11 +113,17 @@ pub struct SharedDocument {
     pub file_name: String,
     pdf: Zeroizing<Vec<u8>>,
     signed: Zeroizing<Vec<u8>>,
+    user_signature: Option<Zeroizing<Vec<u8>>>,
 }
 impl SharedDocument {
     pub fn pdf(&self) -> &[u8] {
         &self.pdf
     }
+    /// Detached user signature for multi-sharing. Absent in classic multipart sharing.
+    pub fn user_signature(&self) -> Option<&[u8]> {
+        self.user_signature.as_ref().map(|s| s.as_slice())
+    }
+    /// Attached CMS for classic sharing, detached Diia seal for multi-sharing.
     pub fn signed_cms(&self) -> &[u8] {
         &self.signed
     }
@@ -134,7 +145,11 @@ impl SharingPacket {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Metadata {
+    #[serde(default)]
     request_id: String,
+    #[cfg(feature = "multi-sharing")]
+    #[serde(default)]
+    offer_request_id: String,
     document_types: Vec<String>,
     #[serde(deserialize_with = "unique_data")]
     data: BTreeMap<String, Records>,
@@ -222,38 +237,10 @@ impl SharingReceiver<'_> {
             return Err(Error::InvalidPacket);
         }
         let m: Metadata = serde_json::from_slice(&metadata).map_err(|_| Error::InvalidPacket)?;
-        let types = m.document_types.iter().collect::<BTreeSet<_>>();
-        if m.request_id != expected_id
-            || !m.error_documents.is_empty()
-            || types.len() != m.document_types.len()
-            || !types.iter().copied().eq(m.data.keys())
-        {
+        if m.request_id != expected_id {
             return Err(Error::InvalidPacket);
         }
-        let mut names = BTreeMap::new();
-        for (typ, records) in m.data {
-            if !valid_name(&typ) {
-                return Err(Error::InvalidPacket);
-            }
-            let items = match records {
-                Records::One(r) => vec![r],
-                Records::Many(v) => v,
-            };
-            if items.is_empty() {
-                return Err(Error::InvalidPacket);
-            }
-            for r in items {
-                if !valid_name(&r.file_name)
-                    || names.len() >= parts.len()
-                    || names.insert(r.file_name, typ.clone()).is_some()
-                {
-                    return Err(Error::InvalidPacket);
-                }
-            }
-        }
-        if names.len() != parts.len() {
-            return Err(Error::InvalidPacket);
-        }
+        let mut names = m.document_names(parts.len())?;
         let mut documents = Vec::new();
         for part in parts {
             let typ = names.remove(part.file_name).ok_or(Error::InvalidPacket)?;
@@ -269,6 +256,7 @@ impl SharingReceiver<'_> {
                 file_name: part.file_name.into(),
                 pdf,
                 signed,
+                user_signature: None,
             });
         }
         Ok(SharingPacket {
@@ -276,5 +264,42 @@ impl SharingReceiver<'_> {
             signature,
             documents,
         })
+    }
+}
+
+impl Metadata {
+    fn document_names(self, count: usize) -> Result<BTreeMap<String, String>> {
+        let types = self.document_types.iter().collect::<BTreeSet<_>>();
+        if !self.error_documents.is_empty()
+            || types.len() != self.document_types.len()
+            || !types.iter().copied().eq(self.data.keys())
+        {
+            return Err(Error::InvalidPacket);
+        }
+        let mut names = BTreeMap::new();
+        for (typ, records) in self.data {
+            if !valid_name(&typ) {
+                return Err(Error::InvalidPacket);
+            }
+            let items = match records {
+                Records::One(r) => vec![r],
+                Records::Many(v) => v,
+            };
+            if items.is_empty() {
+                return Err(Error::InvalidPacket);
+            }
+            for r in items {
+                if !valid_name(&r.file_name)
+                    || names.len() >= count
+                    || names.insert(r.file_name, typ.clone()).is_some()
+                {
+                    return Err(Error::InvalidPacket);
+                }
+            }
+        }
+        if names.len() != count {
+            return Err(Error::InvalidPacket);
+        }
+        Ok(names)
     }
 }

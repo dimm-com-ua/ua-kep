@@ -1,12 +1,8 @@
 //! CZO/IIT CA settings and local issuer certificates.
 use super::*;
 use serde::Deserialize;
-use std::{
-    collections::HashSet,
-    io::{Cursor, Read},
-    path::Path,
-};
-use zip::{CompressionMethod, ZipArchive};
+use std::{collections::HashSet, io::Read, path::Path};
+use zip::CompressionMethod;
 
 const MAX_JSON: usize = 1024 * 1024;
 const MAX_ZIP: usize = 16 * 1024 * 1024;
@@ -208,11 +204,7 @@ pub(super) fn archive(bytes: &[u8]) -> Result<Vec<Certificate>> {
     if bytes.len() > MAX_ZIP {
         return Err(Error::Trust("certificate ZIP exceeds 16 MiB"));
     }
-    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
-    if zip.len() > 4096 || zip.has_duplicate_names() || zip.has_overlapping_entries()? {
-        return Err(Error::Trust("invalid certificate ZIP directory"));
-    }
-    zip.validate_header_consistency()?;
+    let mut zip = crate::checked_zip(bytes, 4096)?;
     let mut remaining = 32 * 1024 * 1024u64;
     let mut result = Vec::new();
     for i in 0..zip.len() {
@@ -277,7 +269,7 @@ mod tests {
     #[test]
     fn archive_is_not_a_trust_decision() {
         use std::io::Write;
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         writer
             .start_file("test.cer", zip::write::SimpleFileOptions::default())
             .unwrap();

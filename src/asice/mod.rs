@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub use evidence::Evidence;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 const MIME: &[u8] = b"application/vnd.etsi.asic-e+zip";
 const MANIFEST: &str = "META-INF/ASiCManifest001.xml";
@@ -186,14 +186,10 @@ impl Package {
         if bytes.len() > MAX_DATA + MAX_SIG + 2 * MAX_XML {
             return Err(Error::Package("archive too large"));
         }
-        let mut archive = ZipArchive::new(Cursor::new(bytes))?;
-        if archive.len() != 4
-            || archive.has_duplicate_names()
-            || archive.has_overlapping_entries()?
-        {
+        let mut archive = crate::checked_zip(bytes, 4)?;
+        if archive.len() != 4 {
             return Err(Error::Package("unexpected ZIP entries"));
         }
-        archive.validate_header_consistency()?;
         let mut payload = None;
         let mut xml = None;
         let mut signature = None;

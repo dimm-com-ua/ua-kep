@@ -36,10 +36,10 @@ pub enum Error {
     #[cfg(feature = "asice")]
     #[error("invalid or unsupported ASiC-E package: {0}")]
     Package(&'static str),
-    #[cfg(feature = "asice")]
+    #[cfg(any(feature = "asice", feature = "multi-sharing"))]
     #[error("ZIP: {0}")]
     Zip(#[from] zip::result::ZipError),
-    #[cfg(feature = "asice")]
+    #[cfg(any(feature = "asice", feature = "multi-sharing"))]
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid ASN.1: {0}")]
@@ -132,3 +132,16 @@ pub mod diia;
 pub mod keys;
 #[cfg(feature = "pure-rust")]
 pub mod report;
+
+#[cfg(any(feature = "asice", feature = "multi-sharing"))]
+fn checked_zip(bytes: &[u8], limit: usize) -> Result<zip::ZipArchive<std::io::Cursor<&[u8]>>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    if archive.len() > limit
+        || archive.has_duplicate_names()
+        || archive.has_overlapping_entries()?
+    {
+        return Err(Error::Unsupported);
+    }
+    archive.validate_header_consistency()?;
+    Ok(archive)
+}
