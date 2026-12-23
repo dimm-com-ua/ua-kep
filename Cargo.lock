@@ -1723,7 +1723,7 @@ checksum = "e03b8067dc2a48c21a7fa89cfa38d3a7a31997a0206c9a5df40a68196377c0c5"
 
 [[package]]
 name = "ua-kep"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "base64 0.22.1",
  "cbc 0.1.2",
