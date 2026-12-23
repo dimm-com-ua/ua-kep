@@ -141,6 +141,10 @@ impl CaDirectory {
         self.0.iter().find(|a| a.edrpou.as_deref() == Some(code))
     }
     pub fn for_certificate(&self, cert: &Certificate) -> Option<&Authority> {
+        self.by_issuer(Self::issuer_cn(cert)?)
+    }
+    /// A routing hint only. It must never grant trust to a certificate.
+    pub fn issuer_cn(cert: &Certificate) -> Option<&str> {
         let mut names = cert
             .tbs_certificate
             .issuer
@@ -152,7 +156,12 @@ impl CaDirectory {
         if names.next().is_some() {
             return None;
         }
-        self.by_issuer(std::str::from_utf8(cn.value()).ok()?)
+        use der::{Tag, Tagged};
+        if !matches!(cn.tag(), Tag::Utf8String | Tag::PrintableString) {
+            return None;
+        }
+        let name = std::str::from_utf8(cn.value()).ok()?.trim();
+        (!name.is_empty() && !name.chars().any(char::is_control)).then_some(name)
     }
 }
 

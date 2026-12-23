@@ -1,5 +1,7 @@
 //! Ukrainian DSTU 4145 little-endian encoding and polynomial-basis domains.
 use super::*;
+#[cfg(feature = "dstu-sign")]
+mod private;
 use der::asn1::{Any, OctetString};
 use hex_literal::hex;
 use tc_bigint::{ArrayEncoding, PaddedBigUint};
@@ -108,7 +110,7 @@ impl Public {
         generator_for(&self.curve, self.size)
     }
 
-    #[cfg(any(feature = "keys", feature = "dstu-sign"))]
+    #[cfg(feature = "keys")]
     pub(crate) fn matched_key(
         &self,
         scalar: &[u8],
@@ -125,10 +127,21 @@ impl Public {
         }
         Ok(key)
     }
+    #[cfg(feature = "keys")]
+    pub(crate) fn check_signing_key(&self, scalar: &[u8]) -> Result<()> {
+        private::F2mCtCurve::new(self)?.matched(self, scalar)?;
+        Ok(())
+    }
     #[cfg(feature = "dstu-sign")]
     pub fn sign(&self, scalar: &[u8], digest: &[u8]) -> Result<Vec<u8>> {
-        let key = self.matched_key(scalar)?;
-        let mut signer = Dstu4145Signer::new(RandomDsaKCalculator::new(rand::rng()));
+        use rand::{
+            SeedableRng,
+            rngs::{StdRng, SysRng},
+        };
+        let curve = private::F2mCtCurve::new(self)?;
+        let key = curve.matched(self, scalar)?;
+        let rng = StdRng::try_from_rng(&mut SysRng).map_err(|_| Error::Key)?;
+        let mut signer = Dstu4145Signer::new(RandomDsaKCalculator::new(rng));
         signer.init(&key).map_err(|_| Error::Key)?;
         let (r, s) = signer.generate_signature(digest).map_err(|_| Error::Key)?;
         let mut signature = Vec::with_capacity(2 * self.size);

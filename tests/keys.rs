@@ -67,3 +67,40 @@ fn reject_bad_inputs_and_unprotected_pfx() {
         assert!(KeyStore::open(bytes, None).is_err());
     }
 }
+
+#[cfg(feature = "asice")]
+#[test]
+fn select_issuer_or_reject_mismatch() {
+    use ua_kep::asice::trust::CaDirectory;
+    let keys = KeyStore::open_all(include_bytes!("data/test-modern.p12"), Some("example")).unwrap();
+    let dir = CaDirectory::from_json(
+        br#"[{"issuerCNs":["ua-kep synthetic test only","alias"],"address":"issuer.example"}]"#,
+    )
+    .unwrap();
+    // The original test certificate is a CA. Use an explicit synthetic leaf.
+    assert!(matches!(
+        KeyStore::select_signer(&keys, &[], None, |_| true),
+        Err(ua_kep::Error::SigningUsage)
+    ));
+    let mut leaf = keys[0].certificates()[0].clone();
+    leaf.tbs_certificate.extensions = None;
+    let auto = KeyStore::select_signer(&keys, std::slice::from_ref(&leaf), None, |_| true).unwrap();
+    assert_eq!(
+        dir.for_certificate(auto.certificate()).unwrap().address,
+        "issuer.example"
+    );
+    assert!(
+        KeyStore::select_signer(&keys, &[leaf], None, |c| CaDirectory::issuer_cn(c)
+            == Some("other"))
+        .is_err()
+    );
+    let mut cert = auto.certificate().clone();
+    cert.tbs_certificate.validity.not_after =
+        der::asn1::UtcTime::from_unix_duration(std::time::Duration::from_secs(1))
+            .unwrap()
+            .into();
+    assert!(matches!(
+        KeyStore::select_signer(&keys, &[cert], None, |_| true),
+        Err(ua_kep::Error::ExpiredCertificate)
+    ));
+}

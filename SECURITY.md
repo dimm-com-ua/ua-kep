@@ -1,3 +1,24 @@
+# ua-kep 1.1.0 deployment notes
+
+The signing path uses the Rust `tc_dstu4145` signer and a private adapter of the
+MIT-licensed `tc_f2m_curve` 0.1.1 ladder. Its field multiplication uses fixed
+public loop bounds and masked selection on all CPUs. Inversion uses the same
+product. This avoids the upstream fallback table for signing and key matching.
+A new RNG is seeded from the operating system per signature. Verification uses
+the upstream public point implementation. Key agreement and legacy container
+decryption are separate paths outside this change.
+
+The implementation has no independent side-channel audit or cryptographic
+certification. Protect private keys and passwords from other local processes.
+Use a hardware or remote signer where required. Real provider acceptance and
+legal qualification require separate validation. The test suite covers the
+four supported domains, both digest profiles, public CZO verification vectors
+and a public two-key PFX with synthetic certificate shells. This does not
+constitute a live qualified signature or a trust-chain test for that PFX.
+Check signing authorization, chain and revocation before relying on a result.
+
+The following review describes the earlier release only.
+
 # Security and interoperability review for ua-kep 1.0.0
 
 Review date 2026-12-22. This is an internal engineering review and dependency

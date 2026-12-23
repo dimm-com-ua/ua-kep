@@ -14,4 +14,5 @@ if [ "${1:-}" != '--fetch-only' ]; then
     cargo test --locked --test czo -- --ignored
     cargo test --locked --lib reference_key6 -- --ignored
     cargo test --locked --test keys iit_pfx -- --ignored
+    cargo test --locked --lib iit_pfx_signing -- --ignored
 fi

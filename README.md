@@ -6,7 +6,7 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "1.0.0"
+ua-kep = "1.1.0"
 ```
 
 ## Stable API
@@ -30,7 +30,7 @@ fn check(input: &[u8], original: Option<&[u8]>, store: &TrustStore) -> bool {
 `is_trusted()` requires a successful trust policy, integrity check and trust
 decision. Use the locally computed result. A serialized report is neither
 signed nor evidence of trust on its own. For details and deployment limits
-read the [1.0 security review](https://github.com/dimm-com-ua/ua-kep/blob/v1.0.0/SECURITY.md).
+read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.1.0/SECURITY.md).
 
 ### Upgrading from 0.9
 
@@ -48,7 +48,7 @@ read the [1.0 security review](https://github.com/dimm-com-ua/ua-kep/blob/v1.0.0
   The report API also limits an external original to 64 MiB.
 - API stability covers function signatures and documented behavior. Security
   fixes can reject previously accepted malformed or unsupported input. The
-  experimental DSTU signer and native IIT adapter retain their stated limits.
+  native IIT adapter retains its stated limits.
 
 ## External signing
 
@@ -57,7 +57,7 @@ a PKCS#11 module or contact a signing service.
 
 ```toml
 [dependencies]
-ua-kep = { version = "1.0.0", features = ["pkcs11", "remote"] }
+ua-kep = { version = "1.1.0", features = ["pkcs11", "remote"] }
 ```
 
 Both adapters return a `PureRust` value that implements `Provider`. The
@@ -392,11 +392,11 @@ fn sign_pfx(pfx: &[u8], password: &str, document: &[u8]) -> ua_kep::Result<Vec<u
 | PKCS#8 | DER and PEM, plaintext or PBES2 with PBKDF2 and AES-CBC |
 | PFX / P12 | DER PKCS#12 v3 with a mandatory MAC. PBES2/AES, legacy SHA-1/3DES and Ukrainian GOST profiles. SHA-1, SHA-256, SHA-384, SHA-512 and GOST 34.311 MACs. |
 | Key-6.dat | IIT StoreIIT with a verified four-byte MAC, or Ukrainian PBES2 with HMAC-GOST 34.311 and GOST 28147 CFB/OFB using DKE 1 |
-| Private keys | RSA, ECDSA P-256/P-384/P-521 and little-endian DSTU 4145 curves 6–9. DSTU signing remains experimental. |
+| Private keys | RSA, ECDSA P-256/P-384/P-521 and little-endian DSTU 4145 curves 6–9. Use the signing certificate selection API below. |
 
 `KeyStore::open` requires exactly one supported private key. Use `KeyStore::open_all` for multiple PKCS#12 key bags. Inspect each entry's `format`, `algorithm()`, `bits()` and `certificates()`. Each entry carries the archive's untrusted certificates. A second key encoded inside vendor-specific private-key attributes is not separately extracted.
 
-For ECDSA and RSA, `signer(None)` requires exactly one matching certificate in the archive. Pass `signer(Some(&certificate))` to supply one explicitly. The caller must check certificate validity, purpose, trust and signing authority. Plain PKCS#8 and encrypted PKCS#8 without a MAC require independent key confirmation. For synthetic DSTU fixtures only, enable `dstu-sign` and call `dstu_signer(&certificate, digest)`. Never use production DSTU keys with this experimental backend.
+For ECDSA and RSA, `signer(None)` requires exactly one matching certificate in the archive. Pass `signer(Some(&certificate))` to supply one explicitly. The caller must check certificate validity, purpose, trust and signing authority. Plain PKCS#8 and encrypted PKCS#8 without a MAC require independent key confirmation. Use `select_signer` for a multi-key PFX.
 
 The import limit is 2 MiB per container, 64 KiB per PKCS#8 key, eight safes, eight private keys and 32 certificates. Unsupported algorithms, missing PFX MACs and invalid IIT check values fail closed. The caller owns the input buffers and should clear them after use. Stored private bytes are zeroized on drop. No guarantee is made about all allocator or dependency temporaries.
 
@@ -437,7 +437,7 @@ Reports implement Serde serialization. They include the requested policy, docume
 | `pkcs11` | PKCS#11 hardware tokens and HSMs through a native module. |
 | `remote` | CSC v1 HTTPS digest signing. |
 | `online` | Blocking HTTPS transport for evidence retrieval. Explicit opt-in. |
-| `dstu-sign` | Experimental DSTU signing with synthetic keys only. |
+| `dstu-sign` | Local DSTU signing, enabled by the keys feature. |
 | `iit` | Experimental Unix adapter for a separately installed IIT EUSignCP SDK. |
 
 Providers implement `Provider`. The caller chooses a provider and failures propagate to the caller.
@@ -509,7 +509,42 @@ This is a CMS v1 integrity profile with embedded certificates, signed attributes
 
 Supported parameters include little-endian DSTU 4145-2002 polynomial basis curves 6 (257 bits), 7 (307 bits), 8 (367 bits) and 9 (431 bits), plus specific explicit encodings of curves 6 and 9. Hashes include GOST 34.311 with Gost94UA and DSTU 7564 Kupyna-256. Arbitrary parameters and custom substitution tables are rejected.
 
-Use `cargo test --features dstu-sign --test dstu detached_round_trip` to exercise four curves with both hashes. The optional `PureRust::dstu_signer` accepts a little-endian test scalar and `DigestAlgorithm::Kupyna256` or `DigestAlgorithm::Gost34311`. **Keep production keys out of this API.** The [backend](https://github.com/TomiCheng/tc_signer/blob/main/tc_dstu4145/src/signer.rs) documents platform-dependent timing limitations.
+### Signing with Key-6.pfx
+
+Use the default features. Pass the PFX as bytes and the password from a secret input.
+The following example accepts separate DER/PEM certificates after parsing them as
+`Certificate`. Pass an empty slice to use embedded certificates.
+
+```rust
+# #[cfg(all(feature="keys", feature="asice"))]
+# {
+use ua_kep::{Certificate, Provider, Result, keys::KeyStore, asice::trust::CaDirectory};
+
+fn sign(pfx: &[u8], password: &str, document: &[u8], certificates: &[Certificate],
+        directory: &CaDirectory, selected_cn: Option<&str>) -> Result<Vec<u8>> {
+    let keys = KeyStore::open_all(pfx, Some(password))?;
+    let signer = KeyStore::select_signer(&keys, certificates, None, |cert| {
+        selected_cn.is_none_or(|cn| directory.for_certificate(cert)
+            .is_some_and(|ca| ca.issuer_cns.iter().any(|name| name == cn)))
+    })?;
+    let detected = directory.for_certificate(signer.certificate());
+    let signature = signer.sign_detached(document)?;
+    signer.verify_detached(document, &signature)?;
+    Ok(signature)
+}
+# }
+```
+
+The selector requires exactly one currently valid signing identity. DSTU certificates
+must allow digital signature or content commitment. An agreement-only key, a CA,
+an ambiguous selection or a missing certificate cannot sign. Explicit certificates
+replace embedded candidates. The private key must match the selected public key.
+The default digest follows the private key algorithm OID. Pass
+`Some(DigestAlgorithm::Kupyna256)` or `Some(DigestAlgorithm::Gost34311)` to choose
+a DSTU profile explicitly. No automatic retry with a different profile occurs.
+Issuer names are routing hints. Verify the chain, status and authorization separately.
+No provider contact or automatic certificate download occurs during local signing.
+Review [deployment constraints](SECURITY.md) before using private keys.
 
 ## Create and read ASiC-E
 
@@ -691,6 +726,7 @@ cargo test --features iit --test iit -- --ignored
 - 0.7.0 — Automatic CMS and ASiC verification, multi-document ASiC-E and ASiC-S.
 - 0.8.0 — Single-signature PAdES and enveloping XAdES integrity profiles.
 - 0.9.0 — PKCS#11, hardware security modules and remote providers.
+- 1.1.0 — Portable DSTU signing, multi-key PFX selection and issuer identification.
 - 1.0.0 — Stable API, versioned reports, internal security review and interoperability checks.
 
 

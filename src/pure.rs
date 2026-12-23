@@ -238,11 +238,25 @@ impl PureRust {
         Ok(self)
     }
 
-    /// Experimental only. Accepts a raw fixed-width little-endian test scalar.
-    /// The backend documents timing limitations. Do not pass production secrets.
+    /// The certificate bound to the provider. This does not establish trust.
+    pub fn certificate(&self) -> &Certificate {
+        &self.cert
+    }
+
+    /// Low-level import of a fixed-width little-endian scalar. For PFX use
+    /// KeyStore::select_signer to check validity, key usage and ambiguity.
     /// Key correspondence is checked on signing.
     #[cfg(feature = "dstu-sign")]
     pub fn dstu_signer(cert: Certificate, scalar: &[u8], hash: DigestAlgorithm) -> Result<Self> {
+        use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
+        let t = &cert.tbs_certificate;
+        if t.get::<BasicConstraints>()?.is_some_and(|(_, bc)| bc.ca)
+            || t.get::<KeyUsage>()?.is_some_and(|(_, k)| {
+                k.key_cert_sign() || !(k.digital_signature() || k.non_repudiation())
+            })
+        {
+            return Err(Error::SigningUsage);
+        }
         let mut provider = Self::verifier(cert)?;
         if !matches!(provider.public, PublicKey::Dstu(_))
             || !matches!(

@@ -91,6 +91,7 @@ fn round_trip(index: u8, q: Vec<u8>, size: usize) {
     use ua_kep::{Certificate, Decode};
     // Synthetic certificate shell. Q = -G for test scalar 1.
     let mut cert = Certificate::from_der(include_bytes!("data/test.cer")).unwrap();
+    cert.tbs_certificate.extensions = None;
     let spki = &mut cert.tbs_certificate.subject_public_key_info;
     spki.algorithm.oid = "1.2.804.2.1.1.1.1.3.1.1".parse().unwrap();
     let mut params = hex!("300f060d2a862402010101010301010206");
@@ -110,9 +111,7 @@ fn round_trip(index: u8, q: Vec<u8>, size: usize) {
                 .to_der()
                 .unwrap();
             let alg = x509_cert::spki::AlgorithmIdentifierRef::from_der(&der).unwrap();
-            let pkcs8 = pkcs8::PrivateKeyInfo::new(alg, &scalar)
-                .to_der()
-                .unwrap();
+            let pkcs8 = pkcs8::PrivateKeyInfo::new(alg, &scalar).to_der().unwrap();
             let store = ua_kep::keys::KeyStore::open(&pkcs8, None).unwrap();
             store.dstu_signer(&cert, hash).unwrap()
         };

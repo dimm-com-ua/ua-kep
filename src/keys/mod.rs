@@ -13,6 +13,7 @@ mod envelope;
 mod key6;
 pub use envelope::BankIdPacket;
 mod pfx;
+mod selection;
 
 const PBES2: Oid = Oid::new_unwrap("1.2.840.113549.1.5.13");
 const IIT: Oid = Oid::new_unwrap("1.3.6.1.4.1.19398.1.1.1.2");
@@ -187,7 +188,12 @@ impl KeyStore {
     /// Bind an ECDSA or RSA key to a supplied certificate or a unique matching certificate in the PFX.
     pub fn signer(&self, cert: Option<&Certificate>) -> Result<PureRust> {
         if self.algorithm == KeyAlgorithm::Dstu4145 {
-            return Err(Error::Unsupported);
+            return Self::select_signer(
+                std::slice::from_ref(self),
+                cert.map(std::slice::from_ref).unwrap_or_default(),
+                None,
+                |_| true,
+            );
         }
         if let Some(c) = cert {
             return PureRust::signer(c.clone(), &self.key);
@@ -202,7 +208,7 @@ impl KeyStore {
         }
         Ok(signer)
     }
-    /// Synthetic keys only. Same experimental backend as PureRust::dstu_signer.
+    /// Bind an explicit signing certificate and digest. Use select_signer for certificate policy.
     #[cfg(feature = "dstu-sign")]
     pub fn dstu_signer(
         &self,
@@ -211,7 +217,7 @@ impl KeyStore {
     ) -> Result<PureRust> {
         let scalar = self.dstu_scalar(cert)?;
         crate::dstu::Public::parse(&cert.tbs_certificate.subject_public_key_info)?
-            .matched_key(scalar)?;
+            .check_signing_key(scalar)?;
         PureRust::dstu_signer(cert.clone(), scalar, hash)
     }
     fn dstu_scalar(&self, cert: &Certificate) -> Result<&[u8]> {

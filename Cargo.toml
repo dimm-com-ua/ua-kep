@@ -1,12 +1,12 @@
 [package]
 name = "ua-kep"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
 exclude = [".samples/**", ".DS_Store"]
-description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E/S, PAdES, XAdES, RSA, ECDSA and DSTU 4145 verification"
+description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E/S, PAdES, XAdES, RSA, ECDSA and DSTU 4145 signing and verification"
 
 [features]
 pkcs11 = ["pure-rust", "dep:cryptoki"]
@@ -15,14 +15,17 @@ default = ["pure-rust", "asice", "keys", "multi-sharing", "pades", "xades"]
 pades = ["pure-rust", "dep:lopdf"]
 xades = ["pure-rust", "dep:roxmltree"]
 multi-sharing = ["keys", "dep:zip", "zip/aes-crypto"]
-keys = ["pure-rust","dep:pkcs8","dep:serde_json", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
+keys = ["pure-rust","dstu-sign","dep:pkcs8","dep:serde_json", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
 online = ["asice", "dep:ureq"]
 asice = ["dep:serde", "dep:serde_json", "dep:webpki", "dep:rustls-pki-types","dep:sha1","pure-rust","dep:zip","dep:roxmltree","dep:x509-ocsp","dep:x509-tsp"]
 pure-rust = ["dep:serde", "dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:pkcs1", "dep:sha2", "dep:tc_dstu4145", "dep:tc_dsa", "dep:tc_bigint", "dep:tc_ec_key", "dep:tc_ec_core", "dep:tc_f2m_curve", "dep:gost94", "dep:kupyna", "dep:hex-literal", "dep:rand"]
-dstu-sign = ["pure-rust", "dep:zeroize"]
+dstu-sign = ["pure-rust", "dep:zeroize", "dep:tc_binpoly", "dep:tc_constant_time", "dep:tc_zeroize"]
 iit = ["dep:libloading"]
 
 [dependencies]
+tc_binpoly = { version = "0.1", features = ["alloc"], optional = true }
+tc_constant_time = { version = "0.1", optional = true }
+tc_zeroize = { version = "0.1", optional = true }
 pkcs8 = { version = "0.10", optional = true }
 cryptoki = { version = "0.12", optional = true }
 lopdf = { version = "0.48", default-features = false, optional = true }

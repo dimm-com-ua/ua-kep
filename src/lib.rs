@@ -45,6 +45,16 @@ pub enum Error {
     Authorization,
     #[error("expected exactly one matching token or key")]
     KeySelection,
+    #[error("a signer certificate is required")]
+    MissingCertificate,
+    #[error("no matching signing certificate")]
+    NoSigningCertificate,
+    #[error("the signing certificate is not valid yet")]
+    NotYetValid,
+    #[error("the signing certificate has expired")]
+    ExpiredCertificate,
+    #[error("the certificate cannot be used for document signing")]
+    SigningUsage,
     #[cfg(feature = "keys")]
     #[error("invalid encrypted packet, key or signature")]
     InvalidPacket,
