@@ -1,6 +1,6 @@
 [package]
 name = "ua-kep"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT OR Apache-2.0"
@@ -15,7 +15,7 @@ default = ["pure-rust", "asice", "keys", "multi-sharing", "pades", "xades"]
 pades = ["pure-rust", "dep:lopdf"]
 xades = ["pure-rust", "dep:roxmltree"]
 multi-sharing = ["keys", "dep:zip", "zip/aes-crypto"]
-keys = ["pure-rust","dstu-sign","dep:pkcs8","dep:serde_json", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
+keys = ["dep:tc_dstu_macs","dep:tc_macs","dep:ua-cryptography-dstu7624","pure-rust","dstu-sign","dep:pkcs8","dep:serde_json", "dep:zeroize", "dep:pkcs5", "dep:pkcs12", "dep:pbkdf2", "dep:ua-cryptography-gost", "dep:hmac", "dep:hmac13", "dep:subtle", "dep:sha1", "dep:cbc", "dep:des"]
 online = ["asice", "dep:ureq"]
 asice = ["dep:serde", "dep:serde_json", "dep:webpki", "dep:rustls-pki-types","dep:sha1","pure-rust","dep:zip","dep:roxmltree","dep:x509-ocsp","dep:x509-tsp"]
 pure-rust = ["dep:serde", "dep:p256", "dep:p384", "dep:p521", "dep:rsa", "dep:pkcs1", "dep:sha2", "dep:tc_dstu4145", "dep:tc_dsa", "dep:tc_bigint", "dep:tc_ec_key", "dep:tc_ec_core", "dep:tc_f2m_curve", "dep:gost94", "dep:kupyna", "dep:hex-literal", "dep:rand"]
@@ -23,6 +23,9 @@ dstu-sign = ["pure-rust", "dep:zeroize", "dep:tc_binpoly", "dep:tc_constant_time
 iit = ["dep:libloading"]
 
 [dependencies]
+tc_dstu_macs = { version="0.1", optional=true }
+tc_macs = { version="0.1", optional=true }
+ua-cryptography-dstu7624 = { version="0.1.6", optional=true }
 tc_binpoly = { version = "0.1", features = ["alloc"], optional = true }
 tc_constant_time = { version = "0.1", optional = true }
 tc_zeroize = { version = "0.1", optional = true }

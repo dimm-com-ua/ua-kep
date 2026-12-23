@@ -7,7 +7,7 @@ impl KeyStore {
     /// Select exactly one eligible key/certificate pair from one open_all result.
     /// If certificates are supplied they replace embedded candidates (explicit pin).
     /// The filter can constrain the issuer or certificate, but does not establish trust.
-    /// None selects the digest by private key OID (LE/GOST, WITH_KUPYNA/Kupyna).
+    /// None uses the private key OID and matching authenticated localKeyId.
     pub fn select_signer(
         keys: &[Self],
         certificates: &[Certificate],
@@ -58,12 +58,12 @@ impl KeyStore {
                 }
                 let candidate = if dstu {
                     let info = PrivateKeyInfo::from_der(&key.key)?;
+                    let Some(public) = t.subject_public_key_info.subject_public_key.as_bytes()
+                    else {
+                        continue;
+                    };
                     let hash =
-                        dstu_digest.unwrap_or(if info.algorithm.oid == crate::dstu::WITH_KUPYNA {
-                            DigestAlgorithm::Kupyna256
-                        } else {
-                            DigestAlgorithm::Gost34311
-                        });
+                        dstu_digest.unwrap_or_else(|| key.dstu_digest(info.algorithm.oid, public));
                     key.dstu_signer(cert, hash)
                 } else {
                     PureRust::signer(cert.clone(), &key.key)
@@ -98,6 +98,28 @@ mod tests {
     use tc_ec_core::{BinaryFieldElement, FieldElement, Point};
     use tc_f2m_curve::named_curves::*;
     use x509_cert::ext::{AsExtension, pkix::KeyUsages};
+
+    #[test]
+    fn kalyna_signer_uses_kupyna() {
+        let keys = KeyStore::open_all(
+            include_bytes!("../../tests/data/iit-kalyna.pfx"),
+            Some("example"),
+        )
+        .unwrap();
+        let certs = [
+            fixture(&keys[0], KeyUsages::DigitalSignature),
+            fixture(&keys[1], KeyUsages::KeyAgreement),
+        ];
+        let signer = KeyStore::select_signer(&keys, &certs, None, |_| true).unwrap();
+        let cms = signer.sign_detached(b"sample").unwrap();
+        assert_eq!(
+            PureRust::verify_embedded(&cms, Some(b"sample"))
+                .unwrap()
+                .digest,
+            DigestAlgorithm::Kupyna256
+        );
+        assert!(PureRust::verify_embedded(&cms, Some(b"altered")).is_err());
+    }
 
     // Public test vectors only. Produce synthetic certificate shells using
     // the independent upstream point code. No trust is asserted for them.

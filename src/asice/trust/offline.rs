@@ -41,6 +41,33 @@ fn evidence_set() -> Evidence {
 const DOC: &[u8] = include_bytes!("../../../tests/data/message.bin");
 
 #[test]
+fn xl_values_include_each_referenced_issuer_once() -> Result<()> {
+    let store = store();
+    let sig = evidence::extend(fixture!("original.p7s"), evidence_set())?;
+    let mut p = Package::assemble_simple("sample.bin", DOC.to_vec(), sig)?;
+    let report = store.validate(&p, &[])?;
+    assert_eq!(report.signer_path.len(), 2);
+    let root = &report.signer_path[1];
+    assert!(!p.evidence.certificates.contains(root));
+    for _ in 0..2 {
+        let cms = evidence::legacy_values(&p, &report)?;
+        let replay = p.replace_signature(cms)?;
+        assert_eq!(
+            replay
+                .evidence
+                .certificates
+                .iter()
+                .filter(|c| *c == root)
+                .count(),
+            1
+        );
+        store.validate(&replay, &[])?;
+        p.evidence.certificates.push(root.clone());
+    }
+    Ok(())
+}
+
+#[test]
 fn offline_trust() {
     let sig = evidence::extend(fixture!("original.p7s"), evidence_set()).unwrap();
     let v = store().validate_detached(DOC, &sig, &[]).unwrap();

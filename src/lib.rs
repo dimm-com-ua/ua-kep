@@ -80,6 +80,15 @@ pub enum Error {
     Der(#[from] der::Error),
     #[error("unsupported signature profile or algorithm")]
     Unsupported,
+    #[cfg(feature = "keys")]
+    #[error("PKCS#12 integrity check failed")]
+    ContainerIntegrity,
+    #[cfg(feature = "keys")]
+    #[error("cannot open a protected key bag in authenticated PKCS#12")]
+    ProtectedKeyBag,
+    #[cfg(feature = "keys")]
+    #[error("cannot decode the private key in authenticated PKCS#12")]
+    KeyEncoding,
     #[error("invalid private key or certificate mismatch")]
     Key,
     #[error("no signing key loaded")]

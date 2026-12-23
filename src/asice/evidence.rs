@@ -416,7 +416,29 @@ mod tests {
     }
 }
 
-pub(super) fn legacy_values(package: &super::Package) -> Result<Vec<u8>> {
+pub(super) fn certificate_values(
+    evidence: &Evidence,
+    report: &super::trust::Validation,
+) -> Result<Attribute> {
+    // CompleteCertificateRefs covers every issuer, including the pinned anchor.
+    // LT can rely on a local anchor, but IIT requires its DER in CertificateValues.
+    // Keep TSA and OCSP certificates too. Embedded values never grant trust.
+    let mut certificates = evidence.certificates.clone();
+    for issuer in report.signer_path.iter().skip(1) {
+        if !certificates.contains(issuer) {
+            certificates.push(issuer.clone());
+        }
+    }
+    Ok(Attribute {
+        oid: CERT_VALUES,
+        values: SetOfVec::from_iter([Any::encode_from(&certificates)?])?,
+    })
+}
+
+pub(super) fn legacy_values(
+    package: &super::Package,
+    report: &super::trust::Validation,
+) -> Result<Vec<u8>> {
     let mut env = parse(package.signature())?;
     let mut signer = env.signer_infos.0.get(0).ok_or(Error::Unsupported)?.clone();
     let attrs = signer.unsigned_attrs.as_mut().ok_or(Error::Unsupported)?;
@@ -440,10 +462,7 @@ pub(super) fn legacy_values(package: &super::Package) -> Result<Vec<u8>> {
         oid: REV_VALUES,
         values: SetOfVec::from_iter([Any::encode_from(&values)?])?,
     })?;
-    attrs.insert(Attribute {
-        oid: CERT_VALUES,
-        values: SetOfVec::from_iter([Any::encode_from(&evidence.certificates)?])?,
-    })?;
+    attrs.insert(certificate_values(evidence, report)?)?;
     env.version = CmsVersion::V1;
     env.certificates = CertificateSet(SetOfVec::from_iter([CertificateChoices::Certificate(
         package.signer().clone(),

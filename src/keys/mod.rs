@@ -45,6 +45,7 @@ pub enum KeyAlgorithm {
 pub struct KeyStore {
     pub format: KeyFormat,
     algorithm: KeyAlgorithm,
+    local_id: Option<[u8; 32]>,
     bits: u16,
     key: Secret,
     certificates: Vec<Certificate>,
@@ -100,7 +101,16 @@ impl KeyStore {
             let (keys, certs) = pfx::read(pfx, password.ok_or(Error::Key)?)?;
             return keys
                 .into_iter()
-                .map(|key| Self::parse(KeyFormat::Pkcs12, key, certs.clone()))
+                .map(|(key, local_id)| {
+                    let mut store = Self::parse(KeyFormat::Pkcs12, key, certs.clone()).map_err(
+                        |e| match e {
+                            Error::Unsupported => e,
+                            _ => Error::KeyEncoding,
+                        },
+                    )?;
+                    store.local_id = local_id;
+                    Ok(store)
+                })
                 .collect();
         }
         if bytes.len() > MAX_KEY {
@@ -173,9 +183,25 @@ impl KeyStore {
             format,
             key,
             algorithm,
+            local_id: None,
             bits,
             certificates,
         })
+    }
+    // IIT may use the generic DSTU OID for both hash profiles. Treat the
+    // authenticated localKeyId as a hint only if it matches the actual SPKI bits.
+    fn dstu_digest(&self, oid: Oid, public: &[u8]) -> crate::DigestAlgorithm {
+        use crate::DigestAlgorithm::{Gost34311, Kupyna256};
+        if oid == crate::dstu::WITH_KUPYNA
+            || self
+                .local_id
+                .as_ref()
+                .is_some_and(|id| id[..] == Kupyna256.hash(public))
+        {
+            Kupyna256
+        } else {
+            Gost34311
+        }
     }
     /// Field size in bits.
     pub fn bits(&self) -> u16 {

@@ -27,6 +27,10 @@ struct Pbe<'a> {
 
 fn open(alg: &Algorithm, ciphertext: &[u8], pass: &str) -> Result<Secret> {
     if alg.oid == PBES2 {
+        let params: Params = alg.parameters.as_ref().ok_or(Error::Key)?.decode_as()?;
+        if params.cipher.oid == key6::KALYNA_CBC {
+            return key6::kalyna(params, ciphertext, pass);
+        }
         return Ok(decrypt(alg, ciphertext, pass)?.1);
     }
     if alg.oid != Oid::new_unwrap("1.2.840.113549.1.12.1.3") {
@@ -53,7 +57,43 @@ fn open(alg: &Algorithm, ciphertext: &[u8], pass: &str) -> Result<Secret> {
     Ok(out)
 }
 
-pub(super) fn read(pfx: Pfx, pass: &str) -> Result<(Vec<Secret>, Vec<Certificate>)> {
+// RFC 7292 Appendix B, one 32-byte MAC key. The two Ukrainian
+// digest implementations use different input block sizes.
+fn ua_mac_key<D: gost94::Digest<OutputSize = gost94::digest::consts::U32>, const N: usize>(
+    pass: &str,
+    salt: &[u8],
+    iterations: i32,
+) -> Result<Zeroizing<[u8; 32]>> {
+    if !(1..=100_000).contains(&iterations) || salt.is_empty() {
+        return Err(Error::Key);
+    }
+    let password = Zeroizing::new(
+        pass.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let mut hash = D::new();
+    hash.update([3; N]);
+    for input in [salt, password.as_slice()] {
+        let mut block = Zeroizing::new([0; N]);
+        let mut data = input.iter().cycle();
+        for _ in 0..input.len().div_ceil(N) {
+            for b in block.iter_mut() {
+                *b = *data.next().ok_or(Error::Key)?;
+            }
+            hash.update(&block[..]);
+        }
+    }
+    let mut k = Zeroizing::new(<[u8; 32]>::from(hash.finalize()));
+    for _ in 1..iterations {
+        *k = D::digest(&k[..]).into();
+    }
+    Ok(k)
+}
+
+type ImportedKey = (Secret, Option<[u8; 32]>);
+pub(super) fn read(pfx: Pfx, pass: &str) -> Result<(Vec<ImportedKey>, Vec<Certificate>)> {
     let mac = pfx.mac_data.ok_or(Error::Key)?;
     if pfx.auth_safe.content_type != DATA
         || !(1..=1_000_000).contains(&mac.iterations)
@@ -78,43 +118,27 @@ pub(super) fn read(pfx: Pfx, pass: &str) -> Result<(Vec<Secret>, Vec<Certificate
             let mut h = Hmac::<$digest>::new_from_slice(&key).map_err(|_| Error::Key)?;
             h.update(bytes);
             h.verify_slice(mac.mac.digest.as_bytes())
-                .map_err(|_| Error::Key)?;
+                .map_err(|_| Error::ContainerIntegrity)?;
         }};
     }
     match mac.mac.algorithm.oid.to_string().as_str() {
+        "1.2.804.2.1.1.1.1.2.2.1" => {
+            use subtle::ConstantTimeEq;
+            let k =
+                ua_mac_key::<kupyna::Kupyna256, 64>(pass, mac.mac_salt.as_bytes(), mac.iterations)?;
+            let tag = key6::kupyna_mac(&k[..], bytes)?;
+            if !bool::from(tag[..].ct_eq(mac.mac.digest.as_bytes())) {
+                return Err(Error::ContainerIntegrity);
+            }
+        }
         "1.2.804.2.1.1.1.1.2.1" => {
-            use gost94::{Digest, Gost94UA};
+            use gost94::Gost94UA;
             use hmac13::{KeyInit, Mac as _};
-            if mac.iterations > 100_000 {
-                return Err(Error::Key);
-            }
-            // RFC 7292 Appendix B, one 32-byte block for HMAC-GOST 34.311.
-            let password = Zeroizing::new(
-                pass.encode_utf16()
-                    .chain([0])
-                    .flat_map(u16::to_be_bytes)
-                    .collect::<Vec<_>>(),
-            );
-            let mut hash = Gost94UA::new();
-            hash.update([3; 32]);
-            for input in [mac.mac_salt.as_bytes(), password.as_slice()] {
-                let mut block = Zeroizing::new([0; 32]);
-                let mut data = input.iter().cycle();
-                for _ in 0..input.len().div_ceil(32) {
-                    for b in block.iter_mut() {
-                        *b = *data.next().ok_or(Error::Key)?;
-                    }
-                    hash.update(&block[..]);
-                }
-            }
-            let mut k = Zeroizing::new(<[u8; 32]>::from(hash.finalize()));
-            for _ in 1..mac.iterations {
-                *k = Gost94UA::digest(&k[..]).into()
-            }
+            let k = ua_mac_key::<Gost94UA, 32>(pass, mac.mac_salt.as_bytes(), mac.iterations)?;
             let mut h = hmac13::Hmac::<Gost94UA>::new_from_slice(&k[..]).map_err(|_| Error::Key)?;
             h.update(bytes);
             h.verify_slice(mac.mac.digest.as_bytes())
-                .map_err(|_| Error::Key)?;
+                .map_err(|_| Error::ContainerIntegrity)?;
         }
         "1.3.14.3.2.26" => check!(sha1::Sha1, 20),
         "2.16.840.1.101.3.4.2.1" => check!(sha2::Sha256, 32),
@@ -150,13 +174,29 @@ pub(super) fn read(pfx: Pfx, pass: &str) -> Result<(Vec<Secret>, Vec<Certificate
             return Err(Error::Unsupported);
         };
         for bag in Vec::<Bag>::from_der(&buf)? {
+            let local_id = bag
+                .attributes
+                .as_ref()
+                .and_then(|attrs| {
+                    attrs
+                        .iter()
+                        .find(|a| a.oid == Oid::new_unwrap("1.2.840.113549.1.9.21"))
+                })
+                .and_then(|a| a.values.get(0))
+                .and_then(|v| v.decode_as::<OctetStringRef>().ok())
+                .and_then(|v| v.as_bytes().try_into().ok());
             match bag.id.to_string().as_str() {
                 "1.2.840.113549.1.12.10.1.1" if keys.len() < 8 => {
-                    keys.push(Zeroizing::new(bag.value.to_der()?))
+                    keys.push((Zeroizing::new(bag.value.to_der()?), local_id))
                 }
                 "1.2.840.113549.1.12.10.1.2" if keys.len() < 8 => {
                     let enc: Encrypted = bag.value.decode_as()?;
-                    keys.push(open(&enc.algorithm, enc.data.as_bytes(), pass)?);
+                    let key =
+                        open(&enc.algorithm, enc.data.as_bytes(), pass).map_err(|e| match e {
+                            Error::Unsupported => e,
+                            _ => Error::ProtectedKeyBag,
+                        })?;
+                    keys.push((key, local_id));
                 }
                 "1.2.840.113549.1.12.10.1.3" if certs.len() < 32 => {
                     let cert: Cert = bag.value.decode_as()?;
@@ -173,4 +213,47 @@ pub(super) fn read(pfx: Pfx, pass: &str) -> Result<(Vec<Secret>, Vec<Certificate
         return Err(Error::Key);
     }
     Ok((keys, certs))
+}
+
+#[cfg(test)]
+#[test]
+fn kalyna_split_safes_with_gost_mac() {
+    use der::{
+        Encode,
+        asn1::{Any, OctetString},
+    };
+    use hmac13::{KeyInit, Mac as _};
+    let mut pfx = Pfx::from_der(include_bytes!("../../tests/data/iit-kalyna.pfx")).unwrap();
+    let wrap = |bytes: Vec<u8>| Any::encode_from(&OctetString::new(bytes).unwrap()).unwrap();
+    let safes = Vec::<ContentInfo>::from_der(
+        pfx.auth_safe
+            .content
+            .decode_as::<OctetStringRef>()
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let mut split = Vec::new();
+    for safe in safes {
+        let bytes = safe.content.decode_as::<OctetStringRef>().unwrap();
+        for bag in Vec::<Any>::from_der(bytes.as_bytes()).unwrap() {
+            split.push(ContentInfo {
+                content_type: DATA,
+                content: wrap(vec![bag].to_der().unwrap()),
+            });
+        }
+    }
+    assert_eq!(split.len(), 2);
+    let bytes = split.to_der().unwrap();
+    let mac = pfx.mac_data.as_mut().unwrap();
+    let k = ua_mac_key::<gost94::Gost94UA, 32>("example", mac.mac_salt.as_bytes(), 1000).unwrap();
+    let mut h = hmac13::Hmac::<gost94::Gost94UA>::new_from_slice(&k[..]).unwrap();
+    h.update(&bytes);
+    mac.mac.algorithm.oid = Oid::new_unwrap("1.2.804.2.1.1.1.1.2.1");
+    mac.iterations = 1000;
+    mac.mac.digest = OctetString::new(h.finalize().into_bytes().to_vec()).unwrap();
+    pfx.auth_safe.content = wrap(bytes);
+    let file = pfx.to_der().unwrap();
+    assert!(KeyStore::open_all(&file, Some("wrong")).is_err());
+    assert_eq!(KeyStore::open_all(&file, Some("example")).unwrap().len(), 2);
 }

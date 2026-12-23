@@ -1579,6 +1579,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "tc_dstu7564"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be12c1faf1286d2ec5eb954faadab86c2bd92d10d1717046f4b209e79074655f"
+dependencies = [
+ "tc_digest",
+ "tc_zeroize",
+]
+
+[[package]]
+name = "tc_dstu7624"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c26e5319b34a61d3cef6d5d4d0e93fdbff40f69b5b2d967c51d5f6ac1576b366"
+dependencies = [
+ "tc_block_cipher",
+ "tc_zeroize",
+]
+
+[[package]]
+name = "tc_dstu_macs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e977f1e6a56b0942fa917f8fec8a2c82c410a112c7957110e8d396c9043ba17"
+dependencies = [
+ "tc_block_cipher",
+ "tc_digest",
+ "tc_dstu7564",
+ "tc_dstu7624",
+ "tc_macs",
+ "tc_zeroize",
+]
+
+[[package]]
 name = "tc_ec_core"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1716,6 +1750,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "ua-cryptography-dstu-sboxes"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecd0cfb3c6836fba5d835f3d7c23dfd2f330c785831ccc29bab4e6277a0c5ca7"
+
+[[package]]
+name = "ua-cryptography-dstu7624"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d108443aeb70847d981d6cab637e46999c510d190737f012e3acaf992548613"
+dependencies = [
+ "ua-cryptography-dstu-sboxes",
+]
+
+[[package]]
 name = "ua-cryptography-gost"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1723,7 +1772,7 @@ checksum = "e03b8067dc2a48c21a7fa89cfa38d3a7a31997a0206c9a5df40a68196377c0c5"
 
 [[package]]
 name = "ua-kep"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "base64 0.22.1",
  "cbc 0.1.2",
@@ -1761,11 +1810,14 @@ dependencies = [
  "tc_constant_time",
  "tc_dsa",
  "tc_dstu4145",
+ "tc_dstu_macs",
  "tc_ec_core",
  "tc_ec_key",
  "tc_f2m_curve",
+ "tc_macs",
  "tc_zeroize",
  "thiserror",
+ "ua-cryptography-dstu7624",
  "ua-cryptography-gost",
  "ureq",
  "x509-cert",

@@ -6,7 +6,7 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "1.2.1"
+ua-kep = "1.2.2"
 ```
 
 ## Stable API
@@ -30,7 +30,7 @@ fn check(input: &[u8], original: Option<&[u8]>, store: &TrustStore) -> bool {
 `is_trusted()` requires a successful trust policy, integrity check and trust
 decision. Use the locally computed result. A serialized report is neither
 signed nor evidence of trust on its own. For details and deployment limits
-read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.2.1/SECURITY.md).
+read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.2.2/SECURITY.md).
 
 ### Upgrading from 0.9
 
@@ -57,7 +57,7 @@ a PKCS#11 module or contact a signing service.
 
 ```toml
 [dependencies]
-ua-kep = { version = "1.2.1", features = ["pkcs11", "remote"] }
+ua-kep = { version = "1.2.2", features = ["pkcs11", "remote"] }
 ```
 
 Both adapters return a `PureRust` value that implements `Provider`. The
@@ -433,8 +433,8 @@ fn sign_pfx(pfx: &[u8], password: &str, document: &[u8]) -> ua_kep::Result<Vec<u
 | Input | Supported profile |
 | --- | --- |
 | PKCS#8 | DER and PEM, plaintext or PBES2 with PBKDF2 and AES-CBC |
-| PFX / P12 | DER PKCS#12 v3 with a mandatory MAC. PBES2/AES, legacy SHA-1/3DES and Ukrainian GOST profiles. SHA-1, SHA-256, SHA-384, SHA-512 and GOST 34.311 MACs. |
-| Key-6.dat | IIT StoreIIT with a verified four-byte MAC, or Ukrainian PBES2 with HMAC-GOST 34.311 and GOST 28147 CFB/OFB using DKE 1 |
+| PFX / P12 | DER PKCS#12 v3 with a mandatory MAC. PBES2/AES, legacy SHA-1/3DES and Ukrainian GOST or Kalyna-256-CBC profiles (PBKDF2 with Kupyna-256 MAC for Kalyna). SHA-1, SHA-256, SHA-384, SHA-512 GOST 34.311 and Kupyna-256 MACs. |
+| Key-6.dat | PKCS#12 as above, IIT StoreIIT with a verified four-byte MAC, or Ukrainian PBES2 with HMAC-GOST 34.311 and GOST 28147 CFB/OFB using DKE 1 |
 | Private keys | RSA, ECDSA P-256/P-384/P-521 and little-endian DSTU 4145 curves 6–9. Use the signing certificate selection API below. |
 
 `KeyStore::open` requires exactly one supported private key. Use `KeyStore::open_all` for multiple PKCS#12 key bags. Inspect each entry's `format`, `algorithm()`, `bits()` and `certificates()`. Each entry carries the archive's untrusted certificates. A second key encoded inside vendor-specific private-key attributes is not separately extracted.
@@ -696,7 +696,7 @@ cargo run --features online --example trust -- document.asice CAs.json CACertifi
 
 ### Choose LT or X-L
 
-Call `store.complete(&base, &transport)` for LT evidence in CMS v5. Use `store.complete_xl(&base, &transport)` for the [RFC 5126](https://www.rfc-editor.org/rfc/rfc5126.html#section-6.3.5) CAdES-X Long Type 1 profile. X-L includes certificate and revocation references and values. A second request to the same TSA covers the original signature, its timestamp and both reference attributes.
+Call `store.complete(&base, &transport)` for LT evidence in CMS v5. Use `store.complete_xl(&base, &transport)` for the [RFC 5126](https://www.rfc-editor.org/rfc/rfc5126.html#section-6.3.5) CAdES-X Long Type 1 profile. X-L embeds every referenced issuer certificate, including the root, for interoperability with IIT. Only independently configured anchors establish trust. A second request to the same TSA covers the original signature, its timestamp and both reference attributes.
 
 Use `store.validate_xl(&package)` for offline checking of this specific Type 1 encoding. It requires the second timestamp, the same TSA certificate and the SHA-256 references generated for the signing path. The generic `validate` method only checks the common chain and status policy. Neither method asserts acceptance by a particular regulator.
 
@@ -766,7 +766,7 @@ cargo test --features iit --test iit -- --ignored
 
 ## IIT CMP certificate discovery
 
-With the `keys` and `asice` features, call `KeyStore::cmp_requests(&keys)` on one or two imported keys after checking for an embedded certificate. A DSTU 4145 LE pair (GOST digest) uses one request. ECDSA P-256, P-384, P-521 and RSA use one request per distinct public key. The single-request API `KeyStore::cmp_request` accepts a DSTU pair or any one supported key. Combine all candidates before selecting a signer.
+With the `keys` and `asice` features, call `KeyStore::cmp_requests(&keys)` on one or two imported keys after checking for an embedded certificate. A DSTU 4145 LE pair (GOST or Kupyna digest) uses one request. ECDSA P-256, P-384, P-521 and RSA use one request per distinct public key. The single-request API `KeyStore::cmp_request` accepts a DSTU pair or any one supported key. Combine all candidates before selecting a signer.
 
 Requests contain stable public-key identifiers. The international profile uses SHA-1 over the subjectPublicKey bits solely for directory lookup. Certificate selection checks the full key independently. Availability depends on the issuer's CMP service and publication policy. Obtain consent before sending it to a selected provider. Use a bounded HTTPS POST to the provider's trusted CMP endpoint with redirects disabled. No network access is performed by these methods.
 
@@ -781,6 +781,7 @@ Parse up to 512 KiB with `KeyStore::cmp_certificates(&response)`. Pass the candi
 - 1.1.0 — Portable DSTU signing, multi-key PFX selection and issuer identification.
 - 1.1.1 — IIT CMP request and response support for discovering signing certificates by DSTU public-key identifiers.
 - 1.2.0 — PAdES-B-T and B-LT signing, offline PDF LT validation and selected DPS service routes.
+- 1.2.2 — Include the referenced trust anchor in X-Long certificate values. Import IIT PKCS#12 containers with Kalyna and Kupyna. Match authenticated key identifiers against the derived public key for CMP and signer selection.
 - 1.2.1 — IIT CMP lookup for RSA and ECDSA, including two-key containers.
 
 ## License

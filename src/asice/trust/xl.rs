@@ -142,7 +142,7 @@ impl TrustStore {
     pub fn complete_xl(&self, p: &Package, transport: &dyn Transport) -> Result<Package> {
         let lt = self.complete(p, transport)?;
         let report = self.validate(&lt, &[])?;
-        let mut cms = inspect(&evidence::legacy_values(&lt)?)?;
+        let mut cms = inspect(&evidence::legacy_values(&lt, &report)?)?;
         let mut signer = cms.signer_infos.0.get(0).ok_or(Error::Unsupported)?.clone();
         let attrs = signer.unsigned_attrs.as_mut().ok_or(Error::Unsupported)?;
         if attrs.len() != 3 {

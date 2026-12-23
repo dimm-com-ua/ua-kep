@@ -35,6 +35,180 @@ fn cipher(key: &[u8; 32]) -> Result<Gost28147> {
     Ok(c)
 }
 
+pub(super) const KALYNA_CBC: Oid = Oid::new_unwrap("1.2.804.2.1.1.1.1.1.3.5.2");
+const KUPYNA_MAC: Oid = Oid::new_unwrap("1.2.804.2.1.1.1.1.2.2.4");
+
+pub(super) fn kupyna_mac(key: &[u8], data: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    use tc_macs::{KeyRef, Mac, MacInit};
+    let mut mac = tc_dstu_macs::Dstu7564Mac::new(256);
+    mac.init(&KeyRef::new(key)).map_err(|_| Error::Key)?;
+    mac.update(data).map_err(|_| Error::Key)?;
+    let mut out = Zeroizing::new([0; 32]);
+    mac.do_final(&mut out[..]).map_err(|_| Error::Key)?;
+    Ok(out)
+}
+
+pub(super) fn kalyna(params: Params, bytes: &[u8], password: &str) -> Result<Secret> {
+    use ua_cryptography_dstu7624::{BlockSize, Cbc};
+    let kdf: Kdf = params
+        .kdf
+        .parameters
+        .as_ref()
+        .ok_or(Error::Key)?
+        .decode_as()?;
+    let mode: Mode = params
+        .cipher
+        .parameters
+        .as_ref()
+        .ok_or(Error::Key)?
+        .decode_as()?;
+    if params.kdf.oid != Oid::new_unwrap("1.2.840.113549.1.5.12")
+        || kdf.prf.oid != KUPYNA_MAC
+        || kdf.length.is_some_and(|n| n != 32)
+        || !(1..=100_000).contains(&kdf.rounds)
+        || !(8..=128).contains(&kdf.salt.as_bytes().len())
+        || mode.iv.as_bytes().len() != 32
+        || mode.dke.is_some()
+        || bytes.is_empty()
+        || !bytes.len().is_multiple_of(32)
+    {
+        return Err(Error::Unsupported);
+    }
+    // Only called for a MAC-authenticated PFX. PBKDF2 uses the supplied UTF-8
+    // password directly as its PRF key, or the IIT fixed-width KMAC input.
+    let mut fixed = Zeroizing::new([0; 32]);
+    let n = password.len().min(32);
+    fixed[..n].copy_from_slice(&password.as_bytes()[..n]);
+    let raw = password.as_bytes();
+    let variable = (!raw.is_empty() && raw.len() != 32).then_some(raw);
+    for input in std::iter::once(&fixed[..]).chain(variable) {
+        let key = kalyna_key(&kdf, input)?;
+        let cipher = Cbc::new(BlockSize::Bits256, &key[..]).map_err(|_| Error::Key)?;
+        let mut plain = Zeroizing::new(
+            cipher
+                .decrypt(mode.iv.as_bytes(), bytes)
+                .map_err(|_| Error::Key)?,
+        );
+        if let Some(len) = unpadded_key(&plain) {
+            plain.truncate(len);
+            return Ok(plain);
+        }
+    }
+    Err(Error::Key)
+}
+
+fn kalyna_key(kdf: &Kdf<'_>, pass: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let mut seed = kdf.salt.as_bytes().to_vec();
+    seed.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = kupyna_mac(pass, &seed)?;
+    let mut key = u.clone();
+    for _ in 1..kdf.rounds {
+        u = kupyna_mac(pass, &u[..])?;
+        for (x, y) in key.iter_mut().zip(u.iter()) {
+            *x ^= *y;
+        }
+    }
+    Ok(key)
+}
+
+// Require one complete DER sequence (parsed as PrivateKeyInfo by KeyStore) and a
+// valid PKCS#7 or byte-aligned DSTU 7624 B.2 padding suffix.
+fn unpadded_key(plain: &[u8]) -> Option<usize> {
+    let block = plain.last_chunk::<32>()?;
+    let pad = match block[31] {
+        n @ 1..=32 if block[32 - n as usize..].iter().all(|&v| v == n) => n as usize,
+        0 | 0x80 => {
+            let end = block.iter().rposition(|&v| v != 0)?;
+            if block[end] != 0x80 {
+                return None;
+            }
+            32 - end
+        }
+        _ => return None,
+    };
+    let len = plain.len() - pad;
+    use der::Tagged;
+    let seq = der::asn1::AnyRef::from_der(&plain[..len]).ok()?;
+    if seq.tag() != der::Tag::Sequence || seq.value().is_empty() {
+        return None;
+    }
+    Some(len)
+}
+
+#[cfg(test)]
+#[test]
+fn kalyna_variable_kmac_password() {
+    use ua_cryptography_dstu7624::{BlockSize, Cbc};
+    let salt = OctetStringRef::new(&[1; 32]).unwrap();
+    let iv = OctetStringRef::new(&[2; 32]).unwrap();
+    let kdf = Kdf {
+        salt,
+        rounds: 1000,
+        length: None,
+        prf: Algorithm {
+            oid: KUPYNA_MAC,
+            parameters: None,
+        },
+    };
+    let params = Params {
+        kdf: Algorithm {
+            oid: Oid::new_unwrap("1.2.840.113549.1.5.12"),
+            parameters: Some(Any::encode_from(&kdf).unwrap()),
+        },
+        cipher: Algorithm {
+            oid: KALYNA_CBC,
+            parameters: Some(Any::encode_from(&Mode { iv, dke: None }).unwrap()),
+        },
+    };
+    let key = kalyna_key(&kdf, b"example").unwrap();
+    let original = PrivateKeyInfo::new(
+        pkcs8::AlgorithmIdentifierRef {
+            oid: crate::dstu::LE,
+            parameters: None,
+        },
+        &[1; 32],
+    )
+    .to_der()
+    .unwrap();
+    let mut padded = original.clone();
+    padded.push(0x80);
+    padded.resize(padded.len().next_multiple_of(32), 0);
+    let encrypted = Cbc::new(BlockSize::Bits256, &key[..])
+        .unwrap()
+        .encrypt(iv.as_bytes(), &padded)
+        .unwrap();
+    assert_eq!(
+        &kalyna(params, &encrypted, "example").unwrap()[..],
+        original
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn kalyna_checked_padding() {
+    let key = PrivateKeyInfo::new(
+        pkcs8::AlgorithmIdentifierRef {
+            oid: crate::dstu::LE,
+            parameters: None,
+        },
+        &[1; 32],
+    )
+    .to_der()
+    .unwrap();
+    for marker in [false, true] {
+        let mut padded = key.clone();
+        let n = 32 - key.len() % 32;
+        padded.resize(key.len() + n, if marker { 0 } else { n as u8 });
+        if marker {
+            padded[key.len()] = 0x80;
+        }
+        assert_eq!(unpadded_key(&padded), Some(key.len()));
+        padded[key.len()] = 0;
+        assert_eq!(unpadded_key(&padded), None);
+    }
+    assert_eq!(unpadded_key(&[32; 32]), None);
+}
+
 pub(super) fn pbes2(params: Params, bytes: &[u8], password: &str) -> Result<Secret> {
     let kdf: Kdf = params
         .kdf

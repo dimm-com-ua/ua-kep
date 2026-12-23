@@ -22,6 +22,10 @@ const CURVE6: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1
 const CURVE7: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.7");
 const CURVE8: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.8");
 const CURVE9: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.1.1.2.9");
+const KU_CURVE6: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1.2.6");
+const KU_CURVE7: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1.2.7");
+const KU_CURVE8: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1.2.8");
+const KU_CURVE9: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.804.2.1.1.1.1.3.6.1.1.2.9");
 // Exact DER of the explicit polynomial-basis curve 6. Never accept arbitrary domains.
 pub(crate) const EXPLICIT6: &[u8] = &hex!(
     "307530070202010102010c020100
@@ -181,14 +185,22 @@ pub(crate) fn domain(params: &Any) -> Result<(F2mCtCurve, usize)> {
         return Err(Error::Unsupported);
     }
     let (curve, size) = if params.curve == Any::encode_from(&CURVE6)?
+        || params.curve == Any::encode_from(&KU_CURVE6)?
         || params.curve.to_der()? == EXPLICIT6
     {
         (DSTU4145_257.ct_curve(), 32)
-    } else if params.curve == Any::encode_from(&CURVE7)? {
+    } else if params.curve == Any::encode_from(&CURVE7)?
+        || params.curve == Any::encode_from(&KU_CURVE7)?
+    {
         (DSTU4145_307.ct_curve(), 39)
-    } else if params.curve == Any::encode_from(&CURVE8)? {
+    } else if params.curve == Any::encode_from(&CURVE8)?
+        || params.curve == Any::encode_from(&KU_CURVE8)?
+    {
         (DSTU4145_367.ct_curve(), 46)
-    } else if params.curve == Any::encode_from(&CURVE9)? || params.curve.to_der()? == EXPLICIT9 {
+    } else if params.curve == Any::encode_from(&CURVE9)?
+        || params.curve == Any::encode_from(&KU_CURVE9)?
+        || params.curve.to_der()? == EXPLICIT9
+    {
         (DSTU4145_431.ct_curve(), 54)
     } else {
         return Err(Error::Unsupported);
@@ -215,5 +227,22 @@ fn generator_for(curve: &F2mCtCurve, size: usize) -> F2mCtPoint<'_> {
         46 => DSTU4145_367.ct_generator(curve),
         54 => DSTU4145_431.ct_generator(curve),
         _ => unreachable!("domain checked on import"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn kupyna_named_domains() {
+    for (id, size) in [
+        (KU_CURVE6, 32),
+        (KU_CURVE7, 39),
+        (KU_CURVE8, 46),
+        (KU_CURVE9, 54),
+    ] {
+        let params = Parameters {
+            curve: Any::encode_from(&id).unwrap(),
+            dke: None,
+        };
+        assert_eq!(domain(&Any::encode_from(&params).unwrap()).unwrap().1, size);
     }
 }

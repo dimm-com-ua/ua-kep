@@ -44,14 +44,17 @@ impl KeyStore {
                     return Err(Error::Unsupported);
                 }
                 let info = PrivateKeyInfo::from_der(&key.key)?;
-                if info.algorithm.oid != crate::dstu::LE {
+                if !matches!(
+                    info.algorithm.oid,
+                    crate::dstu::LE | crate::dstu::WITH_KUPYNA
+                ) {
                     return Err(Error::Unsupported);
                 }
                 let params =
                     Any::from_der(&info.algorithm.parameters.ok_or(Error::Key)?.to_der()?)?;
                 let point = crate::dstu::compressed(&params, info.private_key)?;
                 let encoded = OctetString::new(point)?.to_der()?;
-                slot.copy_from_slice(&crate::DigestAlgorithm::Gost34311.hash(&encoded));
+                slot.copy_from_slice(&key.dstu_digest(info.algorithm.oid, &encoded).hash(&encoded));
             }
             if keys.len() == 1 {
                 body.copy_within(12..44, 44);

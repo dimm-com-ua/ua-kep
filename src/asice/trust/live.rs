@@ -241,7 +241,7 @@ fn replay(tsa: &str) -> Result<()> {
     assert_eq!(report.tsa_path.len(), 2);
     assert_eq!(replay.evidence.ocsp_responses.len(), 2);
     assert!(!report.crls.is_empty());
-    let legacy = evidence::legacy_values(&replay)?;
+    let legacy = evidence::legacy_values(&replay, &report)?;
     store.validate_detached(replay.manifest(), &legacy, &[])?;
     assert!(store.validate_detached(b"changed", &legacy, &[]).is_err());
     assert!(
