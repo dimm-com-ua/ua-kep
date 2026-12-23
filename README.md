@@ -6,7 +6,7 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "1.1.0"
+ua-kep = "1.1.1"
 ```
 
 ## Stable API
@@ -30,7 +30,7 @@ fn check(input: &[u8], original: Option<&[u8]>, store: &TrustStore) -> bool {
 `is_trusted()` requires a successful trust policy, integrity check and trust
 decision. Use the locally computed result. A serialized report is neither
 signed nor evidence of trust on its own. For details and deployment limits
-read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.1.0/SECURITY.md).
+read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.1.1/SECURITY.md).
 
 ### Upgrading from 0.9
 
@@ -57,7 +57,7 @@ a PKCS#11 module or contact a signing service.
 
 ```toml
 [dependencies]
-ua-kep = { version = "1.1.0", features = ["pkcs11", "remote"] }
+ua-kep = { version = "1.1.1", features = ["pkcs11", "remote"] }
 ```
 
 Both adapters return a `PureRust` value that implements `Provider`. The
@@ -721,14 +721,20 @@ The ignored integration test expects `UA_KEP_BRIDGE`, `UA_KEP_DOCUMENT` and `UA_
 cargo test --features iit --test iit -- --ignored
 ```
 
+## IIT CMP certificate discovery
+
+With the `keys` and `asice` features, call `KeyStore::cmp_request(&keys)` on one or two imported DSTU 4145 LE keys (GOST digest). The request contains stable public-key identifiers. Obtain consent before sending it to a selected provider. Use a bounded HTTPS POST to the provider's trusted CMP endpoint with redirects disabled. No network access is performed by these methods.
+
+Parse up to 512 KiB with `KeyStore::cmp_certificates(&response)`. Pass the candidates to `KeyStore::select_signer` with an issuer filter. This checks key binding, validity and signing usage. Validate the certificate chain and revocation separately. Discovery does not grant trust.
+
 ## Release history
 
 - 0.7.0 — Automatic CMS and ASiC verification, multi-document ASiC-E and ASiC-S.
 - 0.8.0 — Single-signature PAdES and enveloping XAdES integrity profiles.
 - 0.9.0 — PKCS#11, hardware security modules and remote providers.
-- 1.1.0 — Portable DSTU signing, multi-key PFX selection and issuer identification.
 - 1.0.0 — Stable API, versioned reports, internal security review and interoperability checks.
-
+- 1.1.0 — Portable DSTU signing, multi-key PFX selection and issuer identification.
+- 1.1.1 — IIT CMP request and response support for discovering signing certificates by DSTU public-key identifiers.
 
 ## License
 

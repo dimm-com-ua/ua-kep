@@ -9,6 +9,8 @@ use pkcs8::PrivateKeyInfo;
 use x509_cert::spki::AlgorithmIdentifierOwned as Algorithm;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "asice")]
+mod cmp;
 mod envelope;
 mod key6;
 pub use envelope::BankIdPacket;

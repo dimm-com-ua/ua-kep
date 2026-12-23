@@ -69,7 +69,7 @@ struct Bundle {
     certs: Vec<Any>,
     signers: SetOfVec<Any>,
 }
-fn certificates(bytes: &[u8]) -> Result<Vec<Certificate>> {
+pub(crate) fn certificates(bytes: &[u8]) -> Result<Vec<Certificate>> {
     if let Ok(c) = Certificate::from_der(bytes) {
         return Ok(vec![c]);
     }

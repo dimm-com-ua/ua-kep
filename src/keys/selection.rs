@@ -138,6 +138,26 @@ mod tests {
         let bytes = std::fs::read(".samples/iit-123456.pfx").unwrap();
         let mut keys = KeyStore::open_all(&bytes, Some("123456")).unwrap();
         let signing = fixture(&keys[0], KeyUsages::DigitalSignature);
+        #[cfg(feature = "asice")]
+        {
+            let request = KeyStore::cmp_request(&keys).unwrap();
+            let body: OctetString = cms::content_info::ContentInfo::from_der(&request)
+                .unwrap()
+                .content
+                .decode_as()
+                .unwrap();
+            let raw = signing
+                .tbs_certificate
+                .subject_public_key_info
+                .subject_public_key
+                .as_bytes()
+                .unwrap();
+            assert_eq!(
+                &body.as_bytes()[12..44],
+                DigestAlgorithm::Gost34311.hash(raw)
+            );
+            assert_ne!(&body.as_bytes()[12..44], &body.as_bytes()[44..76]);
+        }
         let agreement = fixture(&keys[1], KeyUsages::KeyAgreement);
         let other = fixture(&keys[1], KeyUsages::NonRepudiation);
         let certs = [agreement.clone(), signing.clone(), signing.clone()];

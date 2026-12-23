@@ -1,4 +1,4 @@
-# ua-kep 1.1.0 deployment notes
+# ua-kep 1.1.1 deployment notes
 
 The signing path uses the Rust `tc_dstu4145` signer and a private adapter of the
 MIT-licensed `tc_f2m_curve` 0.1.1 ladder. Its field multiplication uses fixed
@@ -86,3 +86,7 @@ No Python packages are needed by the library itself.
 Use a private channel to the repository maintainer for sensitive findings.
 Include the affected version, feature flags and a minimal synthetic example.
 Never attach real private keys, PINs, access tokens or personal documents.
+
+## Certificate discovery
+
+CMP requests disclose stable public-key identifiers. Send them only to a provider selected by the user over authenticated HTTPS. Treat returned certificates as untrusted candidates and check key binding, issuer, chain and revocation independently.

@@ -12,7 +12,7 @@ use std::fmt;
 use tc_bigint::{ArrayEncoding, PaddedBigUint};
 use tc_binpoly::{BinField, PaddedBinPoly};
 use tc_dstu4145::Dstu4145Curve;
-use tc_ec_core::{CoordinateSystem, Curve, FieldElement, Point};
+use tc_ec_core::{BinaryFieldElement, CoordinateSystem, Curve, FieldElement, Point};
 use tc_ec_key::EcPrivateKey;
 
 pub struct F2mCtCurve {
@@ -83,13 +83,18 @@ impl F2mCtCurve {
         ))
     }
 
-    pub(super) fn matched(&self, public: &Public, scalar: &[u8]) -> Result<EcPrivateKey<&Self>> {
+    fn key(&self, public: &Public, scalar: &[u8]) -> Result<EcPrivateKey<&Self>> {
         if scalar.len() != public.size {
             return Err(Error::Key);
         }
         let Ok(d) = PaddedBigUint::from_le(scalar);
         let key = EcPrivateKey::<&Self>::new(self.point(public.generator())?, d)
             .map_err(|_| Error::Key)?;
+        Ok(key)
+    }
+
+    pub(super) fn matched(&self, public: &Public, scalar: &[u8]) -> Result<EcPrivateKey<&Self>> {
+        let key = self.key(public, scalar)?;
         let expected = self.point(public.decompress()?)?;
         if key.g().multiply(key.d()).negate() != expected {
             return Err(Error::Key);
@@ -161,4 +166,24 @@ impl fmt::Debug for F2mCtCurve {
             .field("field", &self.field)
             .finish_non_exhaustive()
     }
+}
+
+#[cfg(feature = "keys")]
+pub(crate) fn compressed(params: &der::asn1::Any, scalar: &[u8]) -> Result<Vec<u8>> {
+    let (curve, size) = super::domain(params)?;
+    let domain = Public {
+        curve,
+        size,
+        point: Vec::new(),
+    };
+    let curve = F2mCtCurve::new(&domain)?;
+    let key = curve.key(&domain, scalar.get(..size).ok_or(Error::Key)?)?;
+    let point = key.g().multiply(key.d()).negate().normalize();
+    let x = point.x().ok_or(Error::Key)?;
+    let y = point.y().ok_or(Error::Key)?;
+    let mut bytes = vec![0; x.encoded_length()];
+    x.encode_to(&mut bytes);
+    bytes.reverse();
+    bytes[0] = (bytes[0] & !1) | y.multiply(&x.invert().ok_or(Error::Key)?).trace();
+    Ok(bytes)
 }

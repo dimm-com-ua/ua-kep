@@ -4,6 +4,8 @@ use super::*;
 mod private;
 use der::asn1::{Any, OctetString};
 use hex_literal::hex;
+#[cfg(feature = "keys")]
+pub(crate) use private::compressed;
 use tc_bigint::{ArrayEncoding, PaddedBigUint};
 use tc_dsa::{Dsa, DsaInit, RandomDsaKCalculator};
 use tc_dstu4145::{Dstu4145Curve, Dstu4145Signer};
