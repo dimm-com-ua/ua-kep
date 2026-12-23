@@ -113,7 +113,7 @@ fn parse(bytes: &[u8], doc: Option<&[u8]>) -> Result<SignedData> {
 impl PureRust {
     /// Sign and encapsulate the exact document bytes.
     pub fn sign_attached(&self, document: &[u8]) -> Result<Vec<u8>> {
-        self.sign_cms(document, false, true)
+        self.sign_cms(document, CmsProfile::Basic, true)
     }
     /// Check each CMS v1 signature. Call require_valid() before accepting the set.
     pub fn check_signatures(signature: &[u8], original: Option<&[u8]>) -> Result<SignatureSet> {
@@ -154,7 +154,7 @@ impl PureRust {
                 .iter_mut()
                 .find(|s| id(s) == target)
                 .ok_or(Error::InvalidSignature)?;
-            let child = self.sign_info(parent.signature.as_bytes(), false, true)?;
+            let child = self.sign_info(parent.signature.as_bytes(), CmsProfile::Basic, true)?;
             parent
                 .unsigned_attrs
                 .get_or_insert_with(Attributes::new)
@@ -163,7 +163,7 @@ impl PureRust {
                     values: SetOfVec::from_iter([Any::encode_from(&child)?])?,
                 })?;
         } else {
-            let extra = self.sign_info(&checked.content, false, false)?;
+            let extra = self.sign_info(&checked.content, CmsProfile::Basic, false)?;
             if !signed
                 .digest_algorithms
                 .iter()

@@ -1,6 +1,11 @@
-//! Single invisible PDF signature. Only a complete, final signed revision is accepted.
+//! One invisible PDF signature. Only a reproducible validation-only DSS revision
+//! may follow the signed revision.
+#[cfg(feature = "asice")]
+pub(crate) mod long_term;
 use crate::{Decode, Error, Provider, PureRust, Result, VerifiedContent};
 use der::Reader;
+#[cfg(feature = "asice")]
+pub use long_term::{Level, level, sign_with_level, upgrade, validate_lt};
 use lopdf::{Document, IncrementalDocument, Object, StringFormat, dictionary, xref::XrefEntry};
 
 const LIMIT: usize = 64 * 1024 * 1024;
@@ -74,11 +79,62 @@ fn append(bytes: &[u8], source: Document, time: der::DateTime) -> Option<Vec<u8>
     Some(output)
 }
 
+// Some scanners omit the space before a single LF in classic xref
+// entries. Strict readers step by 20 bytes and lose the entire signature
+// field tree. Pad only exact 19-byte rows of the final table. The objects
+// and startxref target are all before the insertion points.
+fn signing_input(pdf: &[u8], start: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
+    use std::borrow::Cow;
+    let Some(table) = pdf.get(start..).and_then(|v| v.strip_prefix(b"xref")) else {
+        return Ok(Cow::Borrowed(pdf));
+    };
+    let mut out = Vec::new();
+    let mut copied = 0;
+    let mut offset = start + 4;
+    for line in table.split_inclusive(|&b| b == b'\n') {
+        let text = line.trim_ascii();
+        if text.starts_with(b"trailer") {
+            if copied == 0 {
+                return Ok(Cow::Borrowed(pdf));
+            }
+            out.extend_from_slice(&pdf[copied..]);
+            return Ok(Cow::Owned(out));
+        }
+        offset += line.len();
+        if line.len() == 19
+            && line.ends_with(b"\n")
+            && line[10] == b' '
+            && line[16] == b' '
+            && matches!(line[17], b'n' | b'f')
+            && line[..10].iter().all(u8::is_ascii_digit)
+            && line[11..16].iter().all(u8::is_ascii_digit)
+        {
+            if out.len() + pdf.len() - copied >= LIMIT {
+                return Err(Error::Unsupported);
+            }
+            out.extend_from_slice(&pdf[copied..offset - 1]);
+            out.push(b' ');
+            copied = offset - 1;
+        } else if !text.is_empty()
+            && !text
+                .iter()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_whitespace() || matches!(b, b'n' | b'f'))
+        {
+            break;
+        }
+    }
+    Ok(Cow::Borrowed(pdf))
+}
+
 /// Append a signature revision to an unencrypted PDF with no previous form or signatures.
+/// Malformed LF-only scanner xref rows are padded before computing the signature.
 pub fn sign(pdf: &[u8], signer: &PureRust) -> Result<Vec<u8>> {
+    let source = load(pdf)?;
+    let input = signing_input(pdf, source.xref_start)?;
+    let pdf = input.as_ref();
     let mut out = append(
         pdf,
-        load(pdf)?,
+        source,
         der::DateTime::from_system_time(std::time::SystemTime::now())?,
     )
     .ok_or(Error::Unsupported)?;
@@ -200,7 +256,14 @@ fn extract(doc: &Document, pdf: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 
 /// Returns the exact concatenated ByteRange as content. Integrity only.
 pub fn verify(pdf: &[u8]) -> Result<VerifiedContent> {
-    let (left, right, cms) = extract(&load(pdf)?, pdf).ok_or(Error::InvalidSignature)?;
-    let data = [&pdf[..left], &pdf[right..]].concat();
-    PureRust::verify_embedded(&cms, Some(&data))
+    #[cfg(feature = "asice")]
+    {
+        Ok(long_term::checked(pdf)?.verified)
+    }
+    #[cfg(not(feature = "asice"))]
+    {
+        let (left, right, cms) = extract(&load(pdf)?, pdf).ok_or(Error::InvalidSignature)?;
+        let data = [&pdf[..left], &pdf[right..]].concat();
+        PureRust::verify_embedded(&cms, Some(&data))
+    }
 }

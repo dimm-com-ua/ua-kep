@@ -63,6 +63,14 @@ fn location(cert: &Certificate, service: Service) -> Result<String> {
     Err(Error::Trust("missing service endpoint"))
 }
 
+fn response_limit(kind: Service) -> usize {
+    if kind == Service::Crl {
+        10 * 1024 * 1024
+    } else {
+        super::super::MAX_SIG
+    }
+}
+
 impl Context<'_> {
     pub(super) fn fetch(&mut self, c: &Certificate, kind: Service, body: &[u8]) -> Result<Vec<u8>> {
         let client = self
@@ -80,7 +88,7 @@ impl Context<'_> {
                 .ok_or(err)
         })?;
         let result = client.fetch(kind, &uri, body)?;
-        if result.is_empty() || result.len() > super::super::MAX_SIG {
+        if result.is_empty() || result.len() > response_limit(kind) {
             return Err(Error::Trust("service response size"));
         }
         Ok(result)
@@ -142,7 +150,7 @@ impl Transport for Https {
         response
             .body_mut()
             .with_config()
-            .limit(super::super::MAX_SIG as u64)
+            .limit(response_limit(kind) as u64)
             .read_to_vec()
             .map_err(|_| Error::Trust("service response too large or incomplete"))
     }
@@ -183,5 +191,46 @@ impl Https {
             }
         }
         Self::new(routes)
+    }
+}
+
+#[cfg(feature = "online")]
+impl Https {
+    /// Exact Ukrainian State Tax Service and CZO endpoints, plus Diia ECDSA.
+    pub fn ukraine() -> Result<Self> {
+        let mut client = Self::diia()?;
+        for (kind, path) in [
+            (Service::Timestamp, "ca.tax.gov.ua/services/tsp/"),
+            (Service::Timestamp, "ca.tax.gov.ua/services/tsp/ecdsa/"),
+            (Service::Ocsp, "ca.tax.gov.ua/services/ocsp/"),
+            (Service::Crl, "czo.gov.ua/download/crls/CZO-2020-Full.crl"),
+            (Service::Crl, "czo.gov.ua/download/crls/CZO-2025-Full.crl"),
+            (Service::Crl, "czo.gov.ua/download/crls/CZO-2026-Full.crl"),
+            (
+                Service::Crl,
+                "ca.tax.gov.ua/download/crls/CA-84AF2128-Full.crl",
+            ),
+            (
+                Service::Crl,
+                "ca.tax.gov.ua/download/crls/CA-BC080BB1-Full.crl",
+            ),
+            (
+                Service::Issuer,
+                "ca.tax.gov.ua/download/certificates/allacskidd-2025.p7b",
+            ),
+            (
+                Service::Issuer,
+                "ca.tax.gov.ua/download/certificates/catax-2026.p7b",
+            ),
+        ] {
+            for scheme in ["http", "https"] {
+                client.routes.push((
+                    kind,
+                    format!("{scheme}://{path}"),
+                    format!("https://{path}"),
+                ));
+            }
+        }
+        Ok(client)
     }
 }

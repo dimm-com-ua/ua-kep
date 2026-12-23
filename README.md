@@ -6,7 +6,7 @@ Rust tools for signing and verifying Ukrainian electronic documents. Read an att
 
 ```toml
 [dependencies]
-ua-kep = "1.1.1"
+ua-kep = "1.2.0"
 ```
 
 ## Stable API
@@ -30,7 +30,7 @@ fn check(input: &[u8], original: Option<&[u8]>, store: &TrustStore) -> bool {
 `is_trusted()` requires a successful trust policy, integrity check and trust
 decision. Use the locally computed result. A serialized report is neither
 signed nor evidence of trust on its own. For details and deployment limits
-read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.1.1/SECURITY.md).
+read the [security notes](https://github.com/dimm-com-ua/ua-kep/blob/v1.2.0/SECURITY.md).
 
 ### Upgrading from 0.9
 
@@ -57,7 +57,7 @@ a PKCS#11 module or contact a signing service.
 
 ```toml
 [dependencies]
-ua-kep = { version = "1.1.1", features = ["pkcs11", "remote"] }
+ua-kep = { version = "1.2.0", features = ["pkcs11", "remote"] }
 ```
 
 Both adapters return a `PureRust` value that implements `Provider`. The
@@ -179,6 +179,21 @@ integrity checks also work with just `pure-rust`.
 When upgrading, update exhaustive matches for the new `Format` and `Issue`
 variants. The original format-specific methods remain available.
 
+## Timestamped detached signatures
+
+With the default features, use
+`signer.sign_detached_t(document, &store, &transport)` for a new detached
+CAdES-T signature. It includes the signer's clock reading in the signed
+attributes and a verified RFC 3161 timestamp over the signature value.
+If the timestamp or TSA status check fails, signing returns an error.
+
+For an existing basic detached DER signature, use
+`store.timestamp_detached(document, &signature, &transport)`. This checks
+the original bytes and preserves the signature and signed attributes.
+The timestamp confirms existence at issuance. It cannot reconstruct the
+original signing time. Keep the original document alongside the new signature.
+Signer trust, qualification and long-term validation are separate checks.
+
 ## PAdES and XAdES
 
 Version 0.8 enables `pades` and `xades` by default. Both use the Rust signing
@@ -201,9 +216,9 @@ fn sign_documents(pdf: &[u8], payload: &[u8], signer: &PureRust)
 }
 ```
 
-These profiles check integrity only. The overall result remains indeterminate.
+The examples above check integrity only. The overall result remains indeterminate.
 Supply an independent trust decision before relying on the certificate.
-Requests for LT, X-L or LTA validation on these formats return unsupported.
+XAdES has no LT policy. PDF supports LT as described below.
 The embedded signing times are signer claims. No trusted timestamp is added.
 
 ### PDF
@@ -213,7 +228,35 @@ and an ETSI.CAdES.detached CMS signature. Use unencrypted PDFs without existing
 forms, permissions or signatures. The final PDF limit is 64 MiB and the signer
 reserves 32 KiB for CMS. The reader supports a single signature field, a
 four-integer ByteRange covering the final file except the hexadecimal Contents,
-and zero padding after DER. Later revisions are rejected.
+and zero padding after DER. Only the evidence revision described below may follow.
+
+Some scanners emit 19-byte entries in the final classic cross-reference table.
+Before signing, ua-kep inserts the missing space before LF in those entries so
+that strict readers can locate the signature. This changes the unsigned input
+prefix. For an affected signed PDF, sign the original unsigned document again.
+Editing the table after signing invalidates the signature.
+
+With the default features, pass a configured trust store and a transport to
+`pades::sign_with_level(pdf, signer, pades::Level::T, store, transport)`
+for PAdES-B-T. The signer requests an RFC 3161 timestamp on the signature
+and checks the response, TSA chain and status. Choose `Level::Lt` for
+PAdES-B-LT to also validate the signer and append a PDF DSS with certificates,
+OCSP responses and CRLs. Neither operation silently falls back to B-B.
+`pades::upgrade` accepts a basic signature with enough spare Contents space.
+The timestamp confirms existence at issuance, not the original signing time.
+
+Enable `online` for `asice::trust::Https::ukraine()`, which includes selected
+DPS, Diia and CZO routes. Trust anchors remain caller supplied. To opt into the official Ukrainian
+bundle, fetch `TrustStore::CZO_BUNDLE_URL` and pass its bytes to
+`TrustStore::czo`. This requires all five pinned CZO roots (DSTU 2020,
+2025, 2026 and ECDSA 2020, 2025). Additional certificates are only
+untrusted chain candidates. Review changes to root fingerprints separately
+from bundle refreshes. This does not assert qualified status.
+`pades::level` inspects the profile after integrity checks. For offline LT
+validation use `pades::validate_lt` or `VerificationPolicy::Lt` with independent
+anchors. Only the reproducible DSS revision written by this library is
+accepted. Third-party PDF revisions, additional signatures and B-LTA
+are outside this profile.
 
 `pades::verify` returns the concatenated signed byte ranges and signer details.
 The report hashes the entire signed PDF for identification. Pass `None` as
@@ -564,7 +607,7 @@ fn read(bytes: &[u8]) -> ua_kep::Result<Vec<u8>> {
 
 This single-document archive contains exactly four entries. The first is an uncompressed `mimetype`, followed by the document and two metadata files, `META-INF/ASiCManifest001.xml` and `META-INF/signature001.p7s`. The signature covers the original XML bytes. Reading also checks the document reference and SHA-256 digest. Processing stays in memory and requires no network.
 
-Use a flat ASCII filename containing letters, digits or `_-.~`, without a leading dot. Store and Deflate are supported. Limits are 64 MiB for the document, 64 KiB for the manifest and 4 MiB for CMS. For an external signer, sign the exact output of `asice::manifest` and call `Package::assemble(name, data, xml, signature_der)`.
+Use a flat ASCII filename containing letters, digits or `_-.~`, without a leading dot. Store and Deflate are supported. Limits are 64 MiB for the document, 64 KiB for the manifest and 12 MiB for the package signature including CRLs. For an external signer, sign the exact output of `asice::manifest` and call `Package::assemble(name, data, xml, signature_der)`.
 
 ### Multiple documents and ASiC-S
 
@@ -645,7 +688,7 @@ fn sign_lt(json: Vec<u8>, key: &dyn Provider, roots: Vec<Certificate>)
 
 For existing signatures use `validate_with`, `validate_attached_with` or `validate_detached_with`. Save the returned CRLs and any missing issuer certificates for offline replay with `validate`, `validate_attached` or `validate_detached`. Historical signer and TSA OCSP responses must already be present. Fresh responses cannot establish historical status. For manual assembly pass a DER timestamp response, certificate chain and OCSP responses to `Evidence::from_responses`, then call `Package::with_evidence` and validate the result.
 
-`Https::diia()` allows specific Diia and Ukrainian central certification authority endpoints. Configure exact service, URI and HTTPS destination triples with `Https::new` or implement `Transport`. Redirects are disabled. Limits are 15 seconds and 4 MiB per request, up to 20 requests for LT plus one more for X-L. The example uses two demonstration [CZO roots](https://czo.gov.ua/certificates). Review the fingerprints independently before deployment.
+`Https::diia()` allows specific Diia and Ukrainian central certification authority endpoints. Configure exact service, URI and HTTPS destination triples with `Https::new` or implement `Transport`. Redirects are disabled. Limits are 15 seconds and 4 MiB per response (10 MiB for CRLs), up to 20 requests for LT plus one more for X-L. The example uses two demonstration [CZO roots](https://czo.gov.ua/certificates). Review the fingerprints independently before deployment.
 
 ```sh
 cargo run --features online --example trust -- document.asice CAs.json CACertificates.zip
@@ -734,6 +777,7 @@ Parse up to 512 KiB with `KeyStore::cmp_certificates(&response)`. Pass the candi
 - 0.9.0 — PKCS#11, hardware security modules and remote providers.
 - 1.0.0 — Stable API, versioned reports, internal security review and interoperability checks.
 - 1.1.0 — Portable DSTU signing, multi-key PFX selection and issuer identification.
+- 1.2.0 — PAdES-B-T and B-LT signing, offline PDF LT validation and selected DPS service routes.
 - 1.1.1 — IIT CMP request and response support for discovering signing certificates by DSTU public-key identifiers.
 
 ## License

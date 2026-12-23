@@ -173,6 +173,52 @@ pub(super) enum Role {
     Responder,
 }
 
+// DPS issuing CAs record the Gryada-301 hardware identifier as their only
+// non-critical EKU. WebPKI applies its validator to every path element. Allow
+// this exact marker provisionally, then bind it to known intermediate DERs.
+const HARDWARE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.19398.1.1.8.31");
+struct DpsUsage(webpki::KeyPurposeId<'static>);
+impl webpki::ExtendedKeyUsageValidator for DpsUsage {
+    fn validate(
+        &self,
+        iter: webpki::KeyPurposeIdIter<'_, '_>,
+    ) -> std::result::Result<(), webpki::Error> {
+        let mut count = 0;
+        let mut hardware = false;
+        let mut permitted = false;
+        for purpose in iter {
+            let purpose = purpose?;
+            count += 1;
+            hardware |= purpose == webpki::KeyPurposeId::new(HARDWARE.as_bytes());
+            permitted |= purpose == self.0;
+        }
+        if count == 0 || permitted || (count == 1 && hardware) {
+            Ok(())
+        } else {
+            Err(webpki::Error::ExtensionValueInvalid)
+        }
+    }
+}
+fn check_hardware_eku(c: &Certificate, intermediate: bool) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    if let Some((critical, eku)) = c.tbs_certificate.get::<ExtendedKeyUsage>()? {
+        if eku.0.as_slice() == [HARDWARE] {
+            let known = [
+                hex!("5e7d58c786cd587c062f3cd3c2378b251d86f6d01dbfdcdbd224a75b498969a7"),
+                hex!("855e9cdc1a3396282dd0e5054b47e1133ca0b1beef3a71ea2781241e0d21d2f2"),
+                hex!("bb2d90aa2d801e9196cd0cc7ad0190914c8d2ac8c2ad458247874debcee140e5"),
+                hex!("4b36768e138d3543b07a2df8ed32e68f363a3479e674be9f18100645207ab854"),
+            ];
+            if critical || !intermediate || !known.contains(&Sha256::digest(c.to_der()?).into()) {
+                return Err(Error::Trust(
+                    "hardware marker does not grant signing permission",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn path(
     leaf: &Certificate,
     candidates: &[Certificate],
@@ -190,8 +236,9 @@ pub(super) fn path(
     {
         return Err(Error::Trust("incorrect signing key usage"));
     }
+    check_hardware_eku(leaf, false)?;
     let usage = match role {
-        Role::Signer => webpki::KeyUsage::required_if_present(&[43, 6, 1, 5, 5, 7, 3, 36]),
+        Role::Signer => webpki::KeyPurposeId::new(&[43, 6, 1, 5, 5, 7, 3, 36]),
         Role::Tsa => {
             if !t.get::<ExtendedKeyUsage>()?.is_some_and(|(critical, v)| {
                 critical && v.0.as_slice() == [ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.8")]
@@ -200,7 +247,7 @@ pub(super) fn path(
                     "TSA must have exclusive critical timeStamping EKU",
                 ));
             }
-            webpki::KeyUsage::required_if_present(&[43, 6, 1, 5, 5, 7, 3, 8])
+            webpki::KeyPurposeId::new(&[43, 6, 1, 5, 5, 7, 3, 8])
         }
         Role::Responder => {
             // A delegated responder needs explicit OCSP signing permission.
@@ -210,7 +257,7 @@ pub(super) fn path(
             }) {
                 return Err(Error::Trust("missing OCSP signing EKU"));
             }
-            webpki::KeyUsage::required_if_present(&[43, 6, 1, 5, 5, 7, 3, 9])
+            webpki::KeyPurposeId::new(&[43, 6, 1, 5, 5, 7, 3, 9])
         }
     };
     let leaf_der = CertificateDer::from(leaf.to_der()?);
@@ -234,13 +281,15 @@ pub(super) fn path(
         &anchors,
         &intermediates,
         UnixTime::since_unix_epoch(std::time::Duration::from_secs(at)),
-        usage,
+        DpsUsage(usage),
         None,
         None,
     )?;
     let mut chain = vec![leaf.clone()];
     for intermediate in selected.intermediate_certificates() {
-        chain.push(Certificate::from_der(intermediate.der().as_ref())?);
+        let parsed = Certificate::from_der(intermediate.der().as_ref())?;
+        check_hardware_eku(&parsed, true)?;
+        chain.push(parsed);
     }
     let index = anchors
         .iter()
@@ -254,4 +303,18 @@ pub(super) fn path(
         }
     }
     Ok(chain)
+}
+
+#[cfg(test)]
+#[test]
+fn hardware_eku_is_not_signing_authority() {
+    use x509_cert::ext::AsExtension;
+    let mut cert = Certificate::from_der(include_bytes!("../../../tests/data/test.cer")).unwrap();
+    cert.tbs_certificate.extensions = Some(vec![
+        ExtendedKeyUsage(vec![HARDWARE])
+            .to_extension(&cert.tbs_certificate.subject, &[])
+            .unwrap(),
+    ]);
+    assert!(check_hardware_eku(&cert, false).is_err());
+    assert!(check_hardware_eku(&cert, true).is_err());
 }

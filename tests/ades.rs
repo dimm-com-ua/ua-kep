@@ -12,21 +12,7 @@ fn signer() -> PureRust {
     .unwrap()
 }
 #[cfg(feature = "pades")]
-fn blank() -> Vec<u8> {
-    use lopdf::{Document, dictionary};
-    let mut d = Document::with_version("1.7");
-    let tree = d.new_object_id();
-    let page=d.add_object(dictionary!{"Type"=>"Page","Parent"=>tree,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()],"Resources"=>dictionary!{}});
-    d.objects.insert(
-        tree,
-        dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1}.into(),
-    );
-    let root = d.add_object(dictionary! {"Type"=>"Catalog","Pages"=>tree});
-    d.trailer.set("Root", root);
-    let mut pdf = Vec::new();
-    d.save_to(&mut pdf).unwrap();
-    pdf
-}
+include!("data/blank.rs");
 #[cfg(feature = "pades")]
 #[test]
 fn pdf_integrity() {
@@ -34,6 +20,23 @@ fn pdf_integrity() {
     let original = blank();
     let bytes = pades::sign(&original, &signer()).unwrap();
     assert!(bytes.starts_with(&original));
+    #[cfg(feature = "asice")]
+    {
+        use ua_kep::asice::trust::{Service, Transport, TrustStore};
+        struct Offline;
+        impl Transport for Offline {
+            fn fetch(&self, _: Service, _: &str, _: &[u8]) -> ua_kep::Result<Vec<u8>> {
+                Err(ua_kep::Error::Unsupported)
+            }
+        }
+        let root = Certificate::from_der(include_bytes!("data/test.cer")).unwrap();
+        let store = TrustStore::new(vec![root]).unwrap();
+        assert_eq!(pades::level(&bytes).unwrap(), pades::Level::B);
+        assert!(pades::validate_lt(&bytes, &store).is_err());
+        for target in [pades::Level::T, pades::Level::Lt] {
+            assert!(pades::upgrade(&bytes, target, &store, &Offline).is_err());
+        }
+    }
     let r = VerificationReport::auto(&bytes, None);
     assert_eq!(r.format, Format::Pades);
     assert_eq!(r.integrity, Status::Valid);
@@ -157,4 +160,17 @@ fn independent_readers() {
         stream.write_all(&pdf).unwrap();
     }
     assert!(child.wait().unwrap().success());
+}
+
+#[cfg(feature = "pades")]
+#[test]
+fn scanner_xref_is_fixed_before_pdf_signing() {
+    use ua_kep::pades;
+    let (short, standard) = scanner_pdf();
+    for input in [&short, &standard] {
+        let signed = pades::sign(input, &signer()).unwrap();
+        assert!(signed.starts_with(&standard));
+        pades::verify(&signed).unwrap();
+        assert!(pades::sign(&signed, &signer()).is_err());
+    }
 }

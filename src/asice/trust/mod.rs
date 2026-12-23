@@ -103,6 +103,26 @@ impl TrustStore {
         })
     }
 
+    /// Official CZO certificate bundle. Fetch separately using a bounded transport.
+    pub const CZO_BUNDLE_URL: &'static str =
+        "https://czo.gov.ua/download/certificates/CACertificates.p7b";
+
+    /// SHA-256 fingerprints of the DER anchors required by Self::czo.
+    pub const CZO_ROOT_PINS: [[u8; 32]; 5] = [
+        hex_literal::hex!("7b3b7d03b2af284774fd8a46722defcb38eee6771c65ae5cb113e936386ebdd4"),
+        hex_literal::hex!("f23eb04f63ddc7f38baaacc78cbef26e62a506865d98bfcb3e5089164408a2cf"),
+        hex_literal::hex!("96b44a350208c5e404c3638b82d335a10a9f670887f6ba519b0063b6621de0ea"),
+        hex_literal::hex!("9db1740aa0cbe1da0b26fd7243653f85220ec2e7f6aff0927d190efd62f51878"),
+        hex_literal::hex!("944f1e01408f0fd0a20820bcb92044971e5f15ac5dc69871149bfcd0bbf3016d"),
+    ];
+
+    /// Opt in to the CZO DSTU (2020, 2025, 2026) and ECDSA (2020, 2025)
+    /// trust anchors. All five DER SHA-256 pins must match. Other entries
+    /// are issuer candidates only. Rotation requires an explicit pin update.
+    pub fn czo(bundle: &[u8]) -> Result<Self> {
+        Self::pinned(bundle, &Self::CZO_ROOT_PINS)
+    }
+
     /// Select only out-of-band SHA-256 fingerprints from DER, P7B or CACertificates.zip.
     pub fn pinned(bundle: &[u8], pins: &[[u8; 32]]) -> Result<Self> {
         use sha2::{Digest, Sha256};
@@ -207,18 +227,7 @@ impl TrustStore {
         }
         let mut ctx = Context::new(self, p, Some(transport))?;
         ctx.chain(p.signer(), Role::Signer, ctx.now)?;
-        let mut request = TimeStampReq::from_der(&p.timestamp_request()?)?;
-        request.nonce = Some(Uint::new(&rand::random::<[u8; 16]>())?.into());
-        let tsr = ctx.fetch(p.signer(), Service::Timestamp, &request.to_der()?)?;
-        let response = Evidence::from_responses(&tsr, Vec::new(), Vec::new())?;
-        ctx.material.timestamp_token = response.timestamp_token;
-        let (_, tst) = ctx.timestamp()?;
-        if tst.nonce != request.nonce
-            || tst.message_imprint != request.message_imprint
-            || tst.gen_time.to_unix_duration().as_secs().abs_diff(now()?) > SKEW
-        {
-            return Err(Error::Trust("TSA request mismatch or stale response"));
-        }
+        ctx.obtain_timestamp(p.signer(), p.signature())?;
         ctx.collect = true;
         ctx.validate(p.signer())?;
         let signature = evidence::extend_with_crls(&p.signature, ctx.material, &ctx.crls)?;
@@ -255,6 +264,28 @@ impl<'a> Context<'a> {
             budget: 20,
             collect: false,
         })
+    }
+    fn obtain_timestamp(&mut self, signer: &Certificate, cms: &[u8]) -> Result<()> {
+        let mut request = TimeStampReq::from_der(&evidence::request(cms)?)?;
+        request.nonce = Some(Uint::new(&rand::random::<[u8; 16]>())?.into());
+        let tsr = self.fetch(signer, Service::Timestamp, &request.to_der()?)?;
+        let response = Evidence::from_responses(&tsr, Vec::new(), Vec::new())?;
+        self.material.timestamp_token = response.timestamp_token;
+        let (_, tst) = self.timestamp()?;
+        if tst.nonce != request.nonce
+            || tst.message_imprint.hashed_message != request.message_imprint.hashed_message
+            || tst.message_imprint.hash_algorithm.oid != request.message_imprint.hash_algorithm.oid
+            || tst
+                .message_imprint
+                .hash_algorithm
+                .parameters
+                .as_ref()
+                .is_some_and(|p| !p.is_null())
+            || tst.gen_time.to_unix_duration().as_secs().abs_diff(now()?) > SKEW
+        {
+            return Err(Error::Trust("TSA request mismatch or stale response"));
+        }
+        Ok(())
     }
     fn timestamp(&self) -> Result<(Certificate, x509_tsp::TstInfo)> {
         let raw = self
@@ -346,3 +377,85 @@ mod live;
 
 #[cfg(test)]
 mod offline;
+
+impl TrustStore {
+    /// Add a timestamp to a single-signer detached CMS after checking the original.
+    /// The TSA attests to existence at issuance. No claimed signing time is backfilled.
+    /// The signer path and its revocation status require separate validation.
+    pub fn timestamp_detached(
+        &self,
+        document: &[u8],
+        signature: &[u8],
+        transport: &dyn Transport,
+    ) -> Result<Vec<u8>> {
+        if document.len() > super::MAX_DATA || signature.len() > super::MAX_SIG {
+            return Err(Error::Unsupported);
+        }
+        let (stamped, _, _) = self.timestamp_evidence(document, signature, transport, false)?;
+        if stamped.len() > super::MAX_SIG {
+            return Err(Error::Unsupported);
+        }
+        Ok(stamped)
+    }
+
+    pub(crate) fn timestamp_evidence(
+        &self,
+        data: &[u8],
+        cms: &[u8],
+        transport: &dyn Transport,
+        lt: bool,
+    ) -> Result<(Vec<u8>, Evidence, Vec<Vec<u8>>)> {
+        let (verified, material) = evidence::verify(cms, data)?;
+        if material.timestamp_token.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let mut ctx = Context::from_parts(self, cms, material, Some(transport))?;
+        ctx.obtain_timestamp(&verified.certificate, cms)?;
+        let stamped = evidence::timestamp_only(
+            cms,
+            ctx.material
+                .timestamp_token
+                .as_deref()
+                .ok_or(Error::Unsupported)?,
+        )?;
+        evidence::verify(&stamped, data)?;
+        ctx.collect = true;
+        if lt {
+            let validation = ctx.validate(&verified.certificate)?;
+            for c in validation
+                .signer_path
+                .into_iter()
+                .chain(validation.tsa_path)
+            {
+                if !ctx.material.certificates.contains(&c) {
+                    ctx.material.certificates.push(c);
+                }
+            }
+        } else {
+            let (tsa, tst) = ctx.timestamp()?;
+            let at = tst.gen_time.to_unix_duration().as_secs();
+            let path = ctx.chain(&tsa, Role::Tsa, at)?;
+            for (i, pair) in path.windows(2).enumerate() {
+                ctx.status(&pair[0], &pair[1], at, i == 0)?;
+            }
+        }
+        Ok((stamped, ctx.material, ctx.crls))
+    }
+    #[cfg(feature = "pades")]
+    pub(crate) fn pdf_validation(
+        &self,
+        cms: &[u8],
+        material: Evidence,
+        crls: Vec<Vec<u8>>,
+        signer: &Certificate,
+    ) -> Result<Validation> {
+        let mut ctx = Context::from_parts(self, cms, material, None)?;
+        ctx.crls.extend(crls);
+        ctx.validate(signer)
+    }
+}
+
+#[cfg(feature = "pades")]
+pub(crate) fn pdf_cms(cms: &[u8], data: &[u8]) -> Result<(VerifiedContent, Evidence)> {
+    evidence::verify(cms, data)
+}

@@ -290,6 +290,30 @@ pub(super) fn extend(bytes: &[u8], evidence: Evidence) -> Result<Vec<u8>> {
     extend_with_crls(bytes, evidence, &[])
 }
 
+fn add_timestamp(env: &mut Envelope, token: &[u8]) -> Result<()> {
+    let mut signer = env.signer_infos.0.get(0).ok_or(Error::Unsupported)?.clone();
+    let attrs = signer.unsigned_attrs.get_or_insert_with(Attributes::new);
+    if attrs.iter().any(|a| a.oid == TIMESTAMP) {
+        return Err(Error::Unsupported);
+    }
+    attrs.insert(Attribute {
+        oid: TIMESTAMP,
+        values: SetOfVec::from_iter([Any::from_der(token)?])?,
+    })?;
+    env.signer_infos = SignerInfos(SetOfVec::from_iter([signer])?);
+    Ok(())
+}
+
+pub(super) fn timestamp_only(bytes: &[u8], token: &[u8]) -> Result<Vec<u8>> {
+    let mut env = parse(bytes)?;
+    add_timestamp(&mut env, token)?;
+    Ok(ContentInfo {
+        content_type: SIGNED_DATA,
+        content: Any::encode_from(&env)?,
+    }
+    .to_der()?)
+}
+
 pub(super) fn extend_with_crls(
     bytes: &[u8],
     evidence: Evidence,
@@ -299,19 +323,10 @@ pub(super) fn extend_with_crls(
     if env.revocations.is_some() || evidence.ocsp_responses.is_empty() {
         return Err(Error::Package("expected base signature and OCSP responses"));
     }
-    let mut signer = env.signer_infos.0.get(0).ok_or(Error::Unsupported)?.clone();
     let token = evidence
         .timestamp_token
         .ok_or(Error::Package("missing timestamp token"))?;
-    let attrs = signer.unsigned_attrs.get_or_insert_with(Attributes::new);
-    if attrs.iter().any(|a| a.oid == TIMESTAMP) {
-        return Err(Error::Unsupported);
-    }
-    attrs.insert(Attribute {
-        oid: TIMESTAMP,
-        values: SetOfVec::from_iter([Any::from_der(&token)?])?,
-    })?;
-    env.signer_infos = SignerInfos(SetOfVec::from_iter([signer])?);
+    add_timestamp(&mut env, &token)?;
     for c in evidence.certificates {
         let entry = CertificateChoices::Certificate(c);
         if !env.certificates.0.iter().any(|x| x == &entry) {

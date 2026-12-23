@@ -1,5 +1,5 @@
 //! No customer data. A synthetic local CA signs the test leaf and answers its
-//! OCSP query. Only a test imprint and the public TSA CertID leave the process.
+//! OCSP query. Only test imprints and public service certificate IDs leave the process.
 use super::*;
 use der::asn1::{BitString, GeneralizedTime, Ia5String};
 use p256::{
@@ -61,18 +61,21 @@ impl Transport for Live {
 #[test]
 #[ignore = "live public TSA, OCSP and CRL services"]
 fn complete_and_replay() -> Result<()> {
-    let client = Https::diia()?;
-    let bundle = client.fetch(
-        Service::Issuer,
-        "https://czo.gov.ua/download/certificates/CACertificates.p7b",
-        &[],
-    )?;
-    let mut store = TrustStore::pinned(
-        &bundle,
-        &[hex_literal::hex!(
-            "7b3b7d03b2af284774fd8a46722defcb38eee6771c65ae5cb113e936386ebdd4"
-        )],
-    )?;
+    replay("http://ca.diia.gov.ua/services/tsp/ecdsa/")
+}
+
+#[test]
+#[ignore = "public DPS TSA, OCSP and CRL services"]
+fn tax_and_replay() -> Result<()> {
+    replay("http://ca.tax.gov.ua/services/tsp/")
+}
+
+fn replay(tsa: &str) -> Result<()> {
+    let client = Https::ukraine()?;
+    let bundle = client.fetch(Service::Issuer, TrustStore::CZO_BUNDLE_URL, &[])?;
+    let mut store = TrustStore::czo(&bundle)?;
+    assert_eq!(store.roots.len(), 5);
+    assert!(store.local.len() > store.roots.len());
     let mut root = Certificate::from_der(include_bytes!("../../../tests/data/test.cer"))?;
     let ca = &root.tbs_certificate.subject;
     root.tbs_certificate.extensions = Some(vec![
@@ -95,23 +98,139 @@ fn complete_and_replay() -> Result<()> {
         KeyUsage(KeyUsages::DigitalSignature.into()).to_extension(ca, &[])?,
         AuthorityInfoAccessSyntax(vec![
             endpoint("1.3.6.1.5.5.7.48.1", "https://example.invalid/ocsp"),
-            endpoint(
-                "1.3.6.1.5.5.7.48.3",
-                "http://ca.diia.gov.ua/services/tsp/ecdsa/",
-            ),
+            endpoint("1.3.6.1.5.5.7.48.3", tsa),
         ])
         .to_extension(ca, &[])?,
     ]);
-    leaf.signature = sign(&leaf.tbs_certificate.to_der()?);
+    let signer = || -> Result<PureRust> {
+        let mut leaf = leaf.clone();
+        #[cfg(feature = "dstu-sign")]
+        if tsa.contains("ca.tax.gov.ua") {
+            use hex_literal::hex;
+            // Same synthetic DSTU-257 fixture as tests/dstu.rs.
+            let spki = &mut leaf.tbs_certificate.subject_public_key_info;
+            spki.algorithm.oid = "1.2.804.2.1.1.1.1.3.1.1".parse().unwrap();
+            spki.algorithm.parameters =
+                Some(Any::from_der(&hex!("300f060d2a862402010101010301010206"))?);
+            let q = hex!("b70fd2d8dce8a93423c6101bca91c47a007e6c300b26cd556c9b0e7d20ef292a00");
+            spki.subject_public_key =
+                BitString::from_bytes(&der::asn1::OctetString::new(q.to_vec())?.to_der()?)?;
+            leaf.signature = sign(&leaf.tbs_certificate.to_der()?);
+            let mut scalar = [0; 32];
+            scalar[0] = 1;
+            return PureRust::dstu_signer(leaf, &scalar, crate::DigestAlgorithm::Gost34311);
+        }
+        leaf.signature = sign(&leaf.tbs_certificate.to_der()?);
+        PureRust::signer(leaf, KEY)
+    };
+    let signer = signer()?;
     store.roots.push(root.clone());
-    let p = Package::sign(
-        "test.json",
-        "application/json",
-        b"{}".to_vec(),
-        &PureRust::signer(leaf, KEY)?,
-    )?;
+    let p = Package::sign("test.json", "application/json", b"{}".to_vec(), &signer)?;
     assert!(store.validate(&p, &[]).is_err());
     let transport = Live { client, root };
+    let doc = b"synthetic detached";
+    let timed = signer.sign_detached_t(doc, &store, &transport)?;
+    let (_, material) = evidence::verify(&timed, doc)?;
+    assert!(material.timestamp_token.is_some());
+    let parsed = crate::inspect(&timed)?;
+    assert!(
+        parsed
+            .signer_infos
+            .0
+            .get(0)
+            .unwrap()
+            .signed_attrs
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|a| a.oid == ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.5"))
+    );
+    assert!(store.timestamp_detached(doc, &timed, &transport).is_err());
+    assert!(evidence::verify(&timed, b"altered").is_err());
+    let basic = signer.sign_detached(doc)?;
+    let upgraded = store.timestamp_detached(doc, &basic, &transport)?;
+    let original = crate::inspect(&basic)?;
+    let after = crate::inspect(&upgraded)?;
+    let before = original.signer_infos.0.get(0).unwrap();
+    let after = after.signer_infos.0.get(0).unwrap();
+    assert_eq!(before.signature, after.signature);
+    assert_eq!(before.signed_attrs, after.signed_attrs);
+
+    #[cfg(feature = "pades")]
+    {
+        use crate::pades::{self, Level};
+
+        let input = if tsa.contains("ca.tax.gov.ua") {
+            scanner_pdf().0
+        } else {
+            blank()
+        };
+        let signed = pades::sign_with_level(&input, &signer, Level::T, &store, &transport)?;
+        assert_eq!(pades::level(&signed)?, Level::T);
+        assert!(pades::validate_lt(&signed, &store).is_err());
+        let mut lt = pades::sign_with_level(&input, &signer, Level::Lt, &store, &transport)?;
+        assert_eq!(pades::level(&lt)?, Level::Lt);
+        pades::validate_lt(&lt, &store)?;
+        assert!(
+            crate::VerificationReport::auto_with_policy(
+                &lt,
+                None,
+                crate::VerificationPolicy::Lt(&store)
+            )
+            .is_trusted()
+        );
+        if let Some(dir) = std::env::var_os("UA_KEP_PDF_TEST_DIR") {
+            use std::io::Write;
+            let provider = if tsa.contains("ca.tax.gov.ua") {
+                "tax"
+            } else {
+                "diia"
+            };
+            for (profile, data) in [("T", &signed), ("LT", &lt)] {
+                std::fs::File::create_new(
+                    std::path::Path::new(&dir).join(format!("synthetic-{provider}-{profile}.pdf")),
+                )
+                .unwrap()
+                .write_all(data)
+                .unwrap();
+            }
+        }
+        let offset = lt.windows(4).rposition(|b| b == b"/DSS").unwrap();
+        lt[offset + 1] = b'X';
+        assert!(pades::verify(&lt).is_err());
+        lt[offset + 1] = b'D';
+        lt.push(b' ');
+        assert!(pades::verify(&lt).is_err());
+        lt.pop();
+        lt[1] ^= 1;
+        assert!(pades::verify(&lt).is_err());
+    }
+    if tsa.contains("ca.tax.gov.ua") {
+        use sha2::{Digest, Sha256};
+        let find = |pin: [u8; 32]| {
+            store
+                .local
+                .iter()
+                .find(|cert| Sha256::digest(cert.to_der().unwrap())[..] == pin)
+                .unwrap()
+                .clone()
+        };
+        let ca = find(hex_literal::hex!(
+            "bb2d90aa2d801e9196cd0cc7ad0190914c8d2ac8c2ad458247874debcee140e5"
+        ));
+        let cmp = find(hex_literal::hex!(
+            "2c0358d5234821ea4b61a8369cd83eba842a96e4a5535c5ccfe75c22e9dbd894"
+        ));
+        let root = find(hex_literal::hex!(
+            "f23eb04f63ddc7f38baaacc78cbef26e62a506865d98bfcb3e5089164408a2cf"
+        ));
+        assert!(path::issuer_of(&ca, &root));
+        let mut ctx = Context::new(&store, &p, Some(&transport))?;
+        ctx.collect = true;
+        ctx.material.certificates.push(ca.clone());
+        ctx.status(&cmp, &ca, now()?, true)?;
+        ctx.status(&ca, &root, now()?, false)?;
+    }
     let completed = store.complete(&p, &transport)?;
     let xl = store.complete_xl(&p, &transport)?;
     store.validate_xl(&Package::read(&xl.to_bytes()?)?)?;
@@ -166,11 +285,7 @@ fn recover_issuer() -> Result<()> {
     ) {
         (Some(json), Some(zip)) => TrustStore::from_files(json, zip, &pins)?,
         (None, None) => TrustStore::pinned(
-            &client.fetch(
-                Service::Issuer,
-                "https://czo.gov.ua/download/certificates/CACertificates.p7b",
-                &[],
-            )?,
+            &client.fetch(Service::Issuer, TrustStore::CZO_BUNDLE_URL, &[])?,
             &pins,
         )?,
         _ => panic!("provide both CA files"),
@@ -200,3 +315,6 @@ fn recover_issuer() -> Result<()> {
     assert!(recovered.signer_path == original.signer_path);
     Ok(())
 }
+
+#[cfg(feature = "pades")]
+include!("../../../tests/data/blank.rs");

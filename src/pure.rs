@@ -294,8 +294,29 @@ struct AlgorithmProtection {
     signature: AlgorithmIdentifierOwned,
 }
 
+#[derive(Clone, Copy)]
+enum CmsProfile {
+    Basic,
+    Manifest,
+    #[cfg(feature = "asice")]
+    Timed,
+}
+
 impl PureRust {
-    fn sign_info(&self, data: &[u8], manifest: bool, counter: bool) -> Result<SignerInfo> {
+    /// Create a detached CAdES-T signature with a signed clock reading and
+    /// a validated RFC 3161 signature timestamp. No fallback to a basic CMS.
+    #[cfg(feature = "asice")]
+    pub fn sign_detached_t(
+        &self,
+        data: &[u8],
+        store: &crate::asice::trust::TrustStore,
+        transport: &dyn crate::asice::trust::Transport,
+    ) -> Result<Vec<u8>> {
+        let cms = self.sign_cms(data, CmsProfile::Timed, false)?;
+        store.timestamp_detached(data, &cms, transport)
+    }
+
+    fn sign_info(&self, data: &[u8], profile: CmsProfile, counter: bool) -> Result<SignerInfo> {
         let key = self.key.as_ref().ok_or(Error::NoKey)?;
         let hash = match key {
             PrivateKey::External(k) => k.algorithm.digest(),
@@ -325,20 +346,22 @@ impl PureRust {
                 dstu::WITH_KUPYNA
             }),
         };
-        if manifest {
+        if !matches!(profile, CmsProfile::Basic) {
+            let now = der::asn1::UtcTime::from_system_time(std::time::SystemTime::now())?;
+            attrs.insert(Attribute {
+                oid: ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.5"),
+                values: SetOfVec::from_iter([Any::encode_from(&now)?])?,
+            })?;
+        }
+        if matches!(profile, CmsProfile::Manifest) {
             let protection = AlgorithmProtection {
                 digest: algorithm(hash.oid()),
                 signature: signature_algorithm.clone(),
             };
-            let now = der::asn1::UtcTime::from_system_time(std::time::SystemTime::now())?;
             for (oid, value) in [
                 (
                     ObjectIdentifier::new_unwrap("0.4.0.1733.2.1"),
                     Any::encode_from(&der::asn1::Utf8StringRef::new("text/xml")?)?,
-                ),
-                (
-                    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.5"),
-                    Any::encode_from(&now)?,
                 ),
                 (PROTECTION, Any::encode_from(&protection)?),
             ] {
@@ -383,8 +406,8 @@ impl PureRust {
         };
         Ok(signer)
     }
-    fn sign_cms(&self, data: &[u8], manifest: bool, attached: bool) -> Result<Vec<u8>> {
-        let signer = self.sign_info(data, manifest, false)?;
+    fn sign_cms(&self, data: &[u8], profile: CmsProfile, attached: bool) -> Result<Vec<u8>> {
+        let signer = self.sign_info(data, profile, false)?;
         let signed = SignedData {
             version: CmsVersion::V1,
             digest_algorithms: SetOfVec::from_iter([signer.digest_alg.clone()])?,
@@ -412,11 +435,11 @@ impl PureRust {
 
 impl Provider for PureRust {
     fn sign_detached(&self, data: &[u8]) -> Result<Vec<u8>> {
-        self.sign_cms(data, false, false)
+        self.sign_cms(data, CmsProfile::Basic, false)
     }
     #[cfg(feature = "asice")]
     fn sign_manifest(&self, xml: &[u8]) -> Result<Vec<u8>> {
-        self.sign_cms(xml, true, false)
+        self.sign_cms(xml, CmsProfile::Manifest, false)
     }
     fn verify_detached(&self, data: &[u8], signature: &[u8]) -> Result<()> {
         self.verify(data, &inspect(signature)?).map(|_| ())

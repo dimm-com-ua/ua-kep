@@ -20,6 +20,8 @@ const DS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const HASH: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
 const MAX_DATA: usize = 64 * 1024 * 1024;
 const MAX_SIG: usize = 4 * 1024 * 1024;
+// Long-term packages can include a full DPS CRL larger than 4 MiB.
+const MAX_PACKAGE_SIGNATURE: usize = 12 * 1024 * 1024;
 const MAX_XML: usize = 64 * 1024;
 
 fn valid_name(name: &str) -> bool {
@@ -273,7 +275,9 @@ impl Package {
 
     fn build(mut docs: Vec<Document>, xml: Option<Vec<u8>>, signature: Vec<u8>) -> Result<Self> {
         validate_docs(&docs)?;
-        if signature.len() > MAX_SIG || xml.as_ref().is_some_and(|v| v.len() > MAX_XML) {
+        if signature.len() > MAX_PACKAGE_SIGNATURE
+            || xml.as_ref().is_some_and(|v| v.len() > MAX_XML)
+        {
             return Err(Error::Package("size limit"));
         }
         let signed = if let Some(bytes) = &xml {
@@ -320,7 +324,7 @@ impl Package {
         Self::open_archive(bytes).map(|(simple, _)| simple)
     }
     fn open_archive(bytes: &[u8]) -> Result<(bool, zip::ZipArchive<Cursor<&[u8]>>)> {
-        if bytes.len() > MAX_DATA + MAX_SIG + 2 * MAX_XML {
+        if bytes.len() > MAX_DATA + MAX_PACKAGE_SIGNATURE + 2 * MAX_XML {
             return Err(Error::Package("archive too large"));
         }
         let mut zip = crate::checked_zip(bytes, MAX_DOCS + 3)?;
@@ -387,7 +391,7 @@ impl Package {
                     MIME.len()
                 }
                 MANIFEST if !simple => MAX_XML,
-                n if n == sig_name => MAX_SIG,
+                n if n == sig_name => MAX_PACKAGE_SIGNATURE,
                 _ if valid_name(&name) => remaining,
                 _ => return Err(Error::Package("unexpected filename")),
             };

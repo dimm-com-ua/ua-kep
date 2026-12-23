@@ -452,6 +452,23 @@ impl VerificationReport {
         report.format = format;
         #[cfg(any(feature = "pades", feature = "xades"))]
         if matches!(format, Format::Pades | Format::Xades) {
+            #[cfg(all(feature = "asice", feature = "pades"))]
+            if format == Format::Pades
+                && let AsicPolicy::Lt(store) = &policy
+            {
+                if original.is_some() {
+                    report.issues.push(Issue::UnexpectedOriginal);
+                    return report;
+                }
+                let checked = match crate::pades::long_term::checked(input) {
+                    Ok(v) => v,
+                    Err(e) => return report.fail(e),
+                };
+                if let Err(e) = report.record(&checked.verified, None, input) {
+                    return report.fail(e);
+                }
+                return report.trust(checked.validate_lt(store));
+            }
             if report.policy != Policy::Integrity {
                 return report.fail(Error::Unsupported);
             }

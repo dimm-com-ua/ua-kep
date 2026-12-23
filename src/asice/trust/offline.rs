@@ -295,3 +295,34 @@ fn archive_renewal() {
     damaged[pos + alg.len() - 1] ^= 1;
     assert!(store.validate_lta(&damaged, original, &statuses).is_err());
 }
+
+#[test]
+fn czo_rejects_incomplete_or_unrelated_roots() {
+    assert!(TrustStore::czo(fixture!("r0.cer")).is_err());
+    assert!(TrustStore::czo(b"invalid").is_err());
+}
+
+#[test]
+fn detached_timestamp_requires_original_and_fresh_evidence() {
+    struct NoNetwork;
+    impl Transport for NoNetwork {
+        fn fetch(&self, _: Service, _: &str, _: &[u8]) -> Result<Vec<u8>> {
+            panic!("invalid input must be rejected before contacting TSA")
+        }
+    }
+    let basic = fixture!("original.p7s");
+    assert!(
+        store()
+            .timestamp_detached(b"wrong", basic, &NoNetwork)
+            .is_err()
+    );
+    let stamped = evidence::timestamp_only(basic, fixture!("stamp.der")).unwrap();
+    let (_, material) = evidence::verify(&stamped, DOC).unwrap();
+    assert!(material.timestamp_token.is_some());
+    assert!(
+        store()
+            .timestamp_detached(DOC, &stamped, &NoNetwork)
+            .is_err()
+    );
+    assert!(evidence::verify(&stamped, b"wrong").is_err());
+}
