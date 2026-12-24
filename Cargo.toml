@@ -86,3 +86,39 @@ required-features = ["asice"]
 [[example]]
 name = "trust"
 required-features = ["online"]
+
+[[example]]
+name = "approval_chain"
+required-features = ["keys"]
+
+[[example]]
+name = "check_incoming"
+required-features = ["asice"]
+
+[[example]]
+name = "diia_signing"
+required-features = ["keys"]
+
+[[example]]
+name = "document_package"
+required-features = ["asice"]
+
+[[example]]
+name = "find_certificate"
+required-features = ["keys", "asice"]
+
+[[example]]
+name = "hardware_token"
+required-features = ["pkcs11"]
+
+[[example]]
+name = "long_term_pdf"
+required-features = ["online", "keys", "pades"]
+
+[[example]]
+name = "sign_contract"
+required-features = ["keys", "pades"]
+
+[[example]]
+name = "sign_with_key"
+required-features = ["keys"]

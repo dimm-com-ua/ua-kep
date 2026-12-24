@@ -293,6 +293,16 @@ fn references(value: &Object, out: &mut Vec<ObjectId>) {
     }
 }
 
+/// Cross-reference and object streams. They repeat trailer keys such as Info.
+fn is_structure(value: &Object) -> bool {
+    value.as_stream().is_ok_and(|s| {
+        s.dict
+            .get(b"Type")
+            .and_then(Object::as_name)
+            .is_ok_and(|n| n == b"XRef" || n == b"ObjStm")
+    })
+}
+
 /// Every key outside `except` must be the same in both dictionaries.
 fn same_except(old: &Dictionary, new: &Dictionary, except: &[&[u8]]) -> bool {
     let kept = |a: &Dictionary, b: &Dictionary| {
@@ -314,7 +324,7 @@ fn permitted(old: &Document, new: &Document, signed_len: usize) -> Option<()> {
         return None;
     }
     let mut refs = Vec::new();
-    for value in old.objects.values() {
+    for value in old.objects.values().filter(|v| !is_structure(v)) {
         references(value, &mut refs);
     }
     old.trailer
@@ -344,8 +354,19 @@ fn permitted(old: &Document, new: &Document, signed_len: usize) -> Option<()> {
         value
             .and_then(|v| v.as_reference().ok())
             .filter(|id| refs.iter().filter(|r| *r == id).count() == 1)
-            .filter(|id| old.get_dictionary(*id).is_ok() && new.get_dictionary(*id).is_ok())
+            .filter(|id| {
+                [old, new].iter().all(|doc| {
+                    doc.get_object(*id).is_ok_and(|o| {
+                        o.as_dict().is_ok()
+                            // XMP metadata is a stream that viewers never paint.
+                            || o.as_stream().is_ok_and(|s| {
+                                s.dict.has_type(b"Metadata")
+                            })
+                    })
+                })
+            })
     };
+    allowed.extend(sole(old_catalog.get(b"Metadata").ok()));
     allowed.extend(sole(old.trailer.get(b"Info").ok()));
     allowed.extend(sole(old_catalog.get(b"DSS").ok()));
 
@@ -403,6 +424,10 @@ fn permitted(old: &Document, new: &Document, signed_len: usize) -> Option<()> {
     }
 
     for (id, before) in &old.objects {
+        // Containers of the file structure itself. Their contents are compared as objects.
+        if !known.contains(id) && is_structure(before) {
+            continue;
+        }
         let after = new.objects.get(id)?;
         if before == after || allowed.contains(id) {
             continue;

@@ -94,6 +94,13 @@ fn single_signature_files_are_accepted() {
     let both = pades::sign_additional(include_bytes!("data/v8/pyhanko.pdf"), &signer()).unwrap();
     assert_eq!(pades::verify_all(&both).unwrap().len(), 2);
     assert!(pades::verify_all(&blank()).is_err());
+    // Both signatures and the second revision were written by pyHanko.
+    let independent = include_bytes!("data/v8/pyhanko-two.pdf");
+    let all = pades::verify_all(independent).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1].field_name, "Buyer");
+    let three = pades::sign_additional(independent, &signer()).unwrap();
+    assert_eq!(pades::verify_all(&three).unwrap().len(), 3);
 }
 
 #[test]
