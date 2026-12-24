@@ -6,7 +6,9 @@ use crate::{Decode, Error, Provider, PureRust, Result, VerifiedContent};
 use der::Reader;
 #[cfg(feature = "asice")]
 pub use long_term::{Level, level, sign_with_level, upgrade, validate_lt};
+mod multiple;
 use lopdf::{Document, IncrementalDocument, Object, StringFormat, dictionary, xref::XrefEntry};
+pub use multiple::{PdfSignature, sign_additional, verify_all};
 
 const LIMIT: usize = 64 * 1024 * 1024;
 const SPACE: usize = 32768;
@@ -25,6 +27,35 @@ fn load(bytes: &[u8]) -> Result<Document> {
         return Err(Error::Unsupported);
     }
     Ok(doc)
+}
+
+/// Add an unsigned signature dictionary and its invisible widget to a new revision.
+fn add_signature(
+    doc: &mut Document,
+    page: lopdf::ObjectId,
+    name: &str,
+    time: der::DateTime,
+) -> (lopdf::ObjectId, lopdf::ObjectId) {
+    let date = format!(
+        "D:{:04}{:02}{:02}{:02}{:02}{:02}Z",
+        time.year(),
+        time.month(),
+        time.day(),
+        time.hour(),
+        time.minutes(),
+        time.seconds()
+    );
+    let sig = doc.add_object(dictionary! {
+        "Type"=>"Sig","Filter"=>"Adobe.PPKLite","SubFilter"=>"ETSI.CAdES.detached",
+        "M"=>Object::string_literal(date),
+        "ByteRange"=>vec![0.into(),1000000001.into(),1000000002.into(),1000000003.into()],
+        "Contents"=>Object::String(vec![0;SPACE],StringFormat::Hexadecimal)
+    });
+    let widget = doc.add_object(dictionary! {
+        "Type"=>"Annot","Subtype"=>"Widget","FT"=>"Sig","F"=>132,
+        "Rect"=>vec![0.into();4],"T"=>Object::string_literal(name),"P"=>page,"V"=>sig
+    });
+    (sig, widget)
 }
 
 fn append(bytes: &[u8], source: Document, time: der::DateTime) -> Option<Vec<u8>> {
@@ -49,25 +80,7 @@ fn append(bytes: &[u8], source: Document, time: der::DateTime) -> Option<Vec<u8>
         revision.opt_clone_object_to_new_document(id).ok()?;
     }
     let doc = &mut revision.new_document;
-    let date = format!(
-        "D:{:04}{:02}{:02}{:02}{:02}{:02}Z",
-        time.year(),
-        time.month(),
-        time.day(),
-        time.hour(),
-        time.minutes(),
-        time.seconds()
-    );
-    let sig = doc.add_object(dictionary! {
-        "Type"=>"Sig","Filter"=>"Adobe.PPKLite","SubFilter"=>"ETSI.CAdES.detached",
-        "M"=>Object::string_literal(date),
-        "ByteRange"=>vec![0.into(),1000000001.into(),1000000002.into(),1000000003.into()],
-        "Contents"=>Object::String(vec![0;SPACE],StringFormat::Hexadecimal)
-    });
-    let widget = doc.add_object(dictionary! {
-        "Type"=>"Annot","Subtype"=>"Widget","FT"=>"Sig","F"=>132,
-        "Rect"=>vec![0.into();4],"T"=>Object::string_literal("Signature1"),"P"=>page,"V"=>sig
-    });
+    let (_, widget) = add_signature(doc, page, "Signature1", time);
     annotations.push(widget.into());
     doc.get_dictionary_mut(page)
         .ok()?
@@ -132,12 +145,19 @@ pub fn sign(pdf: &[u8], signer: &PureRust) -> Result<Vec<u8>> {
     let source = load(pdf)?;
     let input = signing_input(pdf, source.xref_start)?;
     let pdf = input.as_ref();
-    let mut out = append(
+    let out = append(
         pdf,
         source,
         der::DateTime::from_system_time(std::time::SystemTime::now())?,
     )
     .ok_or(Error::Unsupported)?;
+    let out = seal(pdf, out, signer)?;
+    verify(&out)?;
+    Ok(out)
+}
+
+/// Fill the ByteRange and Contents placeholders of the revision appended to `pdf`.
+fn seal(pdf: &[u8], mut out: Vec<u8>, signer: &PureRust) -> Result<Vec<u8>> {
     if out.len() > LIMIT || !out.starts_with(pdf) {
         return Err(Error::Unsupported);
     }
@@ -165,7 +185,6 @@ pub fn sign(pdf: &[u8], signer: &PureRust) -> Result<Vec<u8>> {
         pair[0] = HEX[(b >> 4) as usize];
         pair[1] = HEX[(b & 15) as usize];
     }
-    verify(&out)?;
     Ok(out)
 }
 
@@ -188,16 +207,24 @@ fn extract(doc: &Document, pdf: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     let id = field.get(b"V").ok()?.as_reference().ok()?;
+    if doc
+        .objects
+        .values()
+        .filter(|o| o.as_dict().is_ok_and(|d| d.has(b"ByteRange")))
+        .count()
+        != 1
+    {
+        return None;
+    }
+    contents(doc, pdf, id)
+}
+
+/// Locate and strictly check one signature dictionary whose ByteRange ends with `pdf`.
+fn contents(doc: &Document, pdf: &[u8], id: lopdf::ObjectId) -> Option<(usize, usize, Vec<u8>)> {
     let dict = doc.get_dictionary(id).ok()?;
     if dict.get(b"Type").ok()?.as_name().ok()? != b"Sig"
         || dict.get(b"SubFilter").ok()?.as_name().ok()? != b"ETSI.CAdES.detached"
         || !dict.get(b"M").ok()?.as_str().ok()?.starts_with(b"D:")
-        || doc
-            .objects
-            .values()
-            .filter(|o| o.as_dict().is_ok_and(|d| d.has(b"ByteRange")))
-            .count()
-            != 1
     {
         return None;
     }
