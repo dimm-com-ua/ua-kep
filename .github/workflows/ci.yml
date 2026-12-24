@@ -1,0 +1,88 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # A pinned toolchain keeps new lints from breaking unrelated changes.
+      - run: rustup toolchain install 1.93.0 --profile minimal --component clippy,rustfmt
+      - run: cargo +1.93.0 fmt --check
+      - run: cargo +1.93.0 clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo +1.93.0 doc --locked --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Compile every code block of the README and the guide
+        run: cargo +1.93.0 test --locked --doc --features online,pkcs11,remote
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: cargo check --locked --features online,pkcs11,remote
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --examples --features online,pkcs11,remote
+      - name: Run the examples that need no private data
+        run: |
+          cargo run --locked --example approval_chain
+          cargo run --locked --example diia_signing
+          cargo run --locked --example document_package -- "$RUNNER_TEMP/pair.asice"
+          cargo run --locked --example sign_contract -- --demo tests/data/v8/pyhanko.pdf "$RUNNER_TEMP/signed.pdf"
+          cargo run --locked --example verify -- tests/data/test.cer tests/data/message.bin tests/data/openssl.p7s
+  compatibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: cargo-semver-checks
+      - name: Compare the public API with the latest release on crates.io
+        run: cargo semver-checks --all-features --release-type minor
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [report, archive, pdf, keys]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: cargo-fuzz
+      - run: sh fuzz/seed.sh
+      - run: cd fuzz && cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=${{ github.event_name == 'schedule' && 900 || 60 }} -timeout=20
+  latest-dependencies:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Applications resolve their own versions, so the lockfile alone is not enough.
+      - run: cargo update
+      - run: cargo test

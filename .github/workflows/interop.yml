@@ -19,6 +19,7 @@ jobs:
           "$RUNNER_TEMP/readers/bin/pip" install --only-binary=:all: pyHanko==0.38.2 xmlsec==1.3.18
           export UA_KEP_INTEROP_PYTHON="$RUNNER_TEMP/readers/bin/python"
           cargo test --locked --test ades independent_readers -- --ignored
+          cargo test --locked --test pades_multiple independent_reader -- --ignored
   external-signers:
     runs-on: ubuntu-latest
     steps:
