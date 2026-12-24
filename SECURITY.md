@@ -1,12 +1,24 @@
-# ua-kep 1.2.0 deployment notes
+# Security
+
+## Reporting a vulnerability
+
+Please do not open a public issue. Use
+[private vulnerability reporting](https://github.com/dimm-com-ua/ua-kep/security/advisories/new)
+on GitHub. Include the affected version, feature flags and a minimal synthetic
+example. Never attach real private keys, PINs, access tokens or personal documents.
+
+Fixes are made for the latest 1.x release.
+
+## Private keys
 
 The signing path uses the Rust `tc_dstu4145` signer and a private adapter of the
 MIT-licensed `tc_f2m_curve` 0.1.1 ladder. Its field multiplication uses fixed
 public loop bounds and masked selection on all CPUs. Inversion uses the same
-product. This avoids the upstream fallback table for signing and key matching.
+product. This avoids the upstream fallback table for signing, key matching and
+the key agreement of BankID and Diia envelopes.
 A new RNG is seeded from the operating system per signature. Verification uses
-the upstream public point implementation. Key agreement and legacy container
-decryption are separate paths outside this change.
+the upstream public point implementation. The symmetric
+decryption of legacy containers has no constant-time claim.
 
 The implementation has no independent side-channel audit or cryptographic
 certification. Protect private keys and passwords from other local processes.
@@ -17,9 +29,30 @@ and a public two-key PFX with synthetic certificate shells. This does not
 constitute a live qualified signature or a trust-chain test for that PFX.
 Check signing authorization, chain and revocation before relying on a result.
 
-The following review describes the earlier release only.
+## PDF
 
-# Security and interoperability review for ua-kep 1.0.0
+PDF timestamp issuance verifies the TSA. Only successful LT validation checks
+the signer path and revocation evidence. The PDF reader rejects unsigned
+updates except a byte-for-byte reproducible DSS revision. Qualification needs
+independent trusted-list evidence. The DPS compatibility rule accepts a sole
+noncritical Gryada-301 EKU marker only on fingerprint-matched intermediate
+CAs. Leaf permissions, CA constraints, signatures and trust anchors still apply.
+
+`pades::verify_all` accepts several signatures. A revision after a signature may
+only add signature fields and validation evidence, anything else is rejected. It
+does not compare rendered pages and does not establish trust in the signers.
+
+## Certificate discovery
+
+CMP requests disclose stable public-key identifiers. Send them only to a provider selected by the user over authenticated HTTPS. Treat returned certificates as untrusted candidates and check key binding, issuer, chain and revocation independently.
+
+## Testing
+
+CI runs the test suite on Linux, macOS and Windows, audits dependencies, checks
+output with OpenSSL, pyHanko and XMLSec, and fuzzes the parsers for a short time.
+A weekly run repeats the tests with the newest compatible dependencies.
+
+## Internal review of 1.0.0
 
 Review date 2026-12-22. This is an internal engineering review and dependency
 audit. No independent security audit, cryptographic certification or general
@@ -27,7 +60,7 @@ ETSI compliance assessment has been performed. The review covers the Rust
 crate. Applications, vendor binaries, device configuration and deployment
 trust anchors have separate security requirements.
 
-## Dependency findings and resolution
+### Dependency findings and resolution
 
 The 0.9.0 lockfile contained two packages with RustSec vulnerability advisories
 and one maintenance warning.
@@ -44,7 +77,7 @@ the 218-dependency release lockfile against RustSec revision
 again on the consuming application's own lockfile. A clean advisory scan
 cannot establish the absence of defects.
 
-## Controls and remaining obligations
+### Controls and remaining obligations
 
 | Area | Review and action | Application responsibility |
 | --- | --- | --- |
@@ -54,7 +87,7 @@ cannot establish the absence of defects.
 | Network | Offline verification needs no network. Evidence transport uses explicit routes. CSC signs a digest and the library checks the result locally. | Restrict destinations and egress. Keep authorization data out of logs. Confirm user consent and handle uncertain remote outcomes before retrying. |
 | Native modules | Unsafe code in this crate is denied outside the optional IIT bridge. PKCS#11 uses cryptoki and an operator-selected native library. | Load only trusted modules. Keep modules loaded until worker threads stop. Restrict key access and test each device. This review does not cover unsafe code in dependencies. |
 
-## Compatibility evidence
+### Compatibility evidence
 
 These checks are scoped to the named profiles and fixtures. See the
 [release workflow](.github/workflows/interop.yml) and [pinned vectors](tests/fixtures.txt).
@@ -73,28 +106,8 @@ These checks are scoped to the named profiles and fixtures. See the
 - SoftHSM exercises PKCS#11 ECDSA and RSA. CSC uses an HTTP mock. BankID
   and Diia use synthetic fixtures. Physical HSMs, live CSC, BankID and
   Diia services, and the proprietary IIT SDK remain unconfirmed.
-- Local DSTU signing is experimental and restricted to synthetic test keys.
-  No claim is made about production key protection or side-channel resistance.
 
 To repeat the independent reader test, install the two pinned Python packages
 in an isolated environment, set `UA_KEP_INTEROP_PYTHON` to that interpreter and
 run `cargo test --locked --test ades independent_readers -- --ignored`.
 No Python packages are needed by the library itself.
-
-## Reporting
-
-Use a private channel to the repository maintainer for sensitive findings.
-Include the affected version, feature flags and a minimal synthetic example.
-Never attach real private keys, PINs, access tokens or personal documents.
-
-## Certificate discovery
-
-CMP requests disclose stable public-key identifiers. Send them only to a provider selected by the user over authenticated HTTPS. Treat returned certificates as untrusted candidates and check key binding, issuer, chain and revocation independently.
-
-
-PDF timestamp issuance verifies the TSA. Only successful LT validation checks
-the signer path and revocation evidence. The PDF reader rejects unsigned
-updates except a byte-for-byte reproducible DSS revision. Qualification needs
-independent trusted-list evidence. The DPS compatibility rule accepts a sole
-noncritical Gryada-301 EKU marker only on fingerprint-matched intermediate
-CAs. Leaf permissions, CA constraints, signatures and trust anchors still apply.

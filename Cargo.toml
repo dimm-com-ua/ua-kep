@@ -5,8 +5,15 @@ edition = "2024"
 rust-version = "1.93"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
-exclude = [".samples/**", ".DS_Store"]
+exclude = [".samples/**", ".DS_Store", "/.github", "/.zed", "/fuzz"]
+documentation = "https://docs.rs/ua-kep"
+readme = "README.md"
+keywords = ["dstu", "cades", "pades", "asic", "signature"]
+categories = ["cryptography"]
 description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E/S, PAdES, XAdES, RSA, ECDSA and DSTU 4145 signing and verification"
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 pkcs11 = ["pure-rust", "dep:cryptoki"]
