@@ -4,7 +4,7 @@ use super::*;
 mod private;
 use der::asn1::{Any, OctetString};
 use hex_literal::hex;
-#[cfg(feature = "keys")]
+#[cfg(all(feature = "keys", any(feature = "asice", test)))]
 pub(crate) use private::compressed;
 use tc_bigint::{ArrayEncoding, PaddedBigUint};
 use tc_dsa::{Dsa, DsaInit, RandomDsaKCalculator};
@@ -264,4 +264,48 @@ fn agreement_matches_upstream_arithmetic() {
         // A scalar that does not belong to the certificate is refused.
         assert!(a_pub.agree(&b, &b_pub).is_err());
     }
+}
+
+/// The worked example of DSTU 4145-2002, Annex B. The point and signature
+/// arithmetic of the dependencies must accept the published values.
+#[cfg(test)]
+#[test]
+fn standard_example() {
+    fn be(mut value: Vec<u8>) -> Vec<u8> {
+        value.reverse();
+        value
+    }
+    let n = hex!("4df1bc392d26e22bc1be0200000000000000000004");
+    let Ok(n) = PaddedBigUint::from_le(&n);
+    let Ok(h) = PaddedBigUint::from_le(&[2u8]);
+    let mut a = vec![0; 21];
+    a[20] = 1;
+    let curve = F2mCtCurve::new(
+        tc_f2m_curve::F2mField::pentanomial(163, 3, 6, 7).unwrap(),
+        &a,
+        &be(hex!("215d45c1198a635e9203b40a21c82d2a460861ff05").to_vec()),
+        Some(n),
+        Some(h),
+    )
+    .unwrap();
+    let point = |x: [u8; 21], y: [u8; 21]| curve.create_point(&be(x.into()), &be(y.into()));
+    let generator = point(
+        hex!("2004548c5c8874feaf01fff97dc23aa9937f862d07"),
+        hex!("9bfdc3ad2211b84a5f9d59c5972b8547399c4a2200"),
+    )
+    .unwrap();
+    let public = point(
+        hex!("dac2bd4af69cb7e45c78acb69c92ff23e0fde77d05"),
+        hex!("aab9320577345f7badf6ab85ad06cf4b324454e803"),
+    )
+    .unwrap();
+    let key = EcPublicKey::<&F2mCtCurve>::new(generator, &public).unwrap();
+    let mut verifier = Dstu4145Signer::new(RandomDsaKCalculator::new(rand::rng()));
+    verifier.init(&key).unwrap();
+    let Ok(r) = PaddedBigUint::from_le(&hex!("a7088d06937ade9af524a4800d4a01aa0c2cea7402"));
+    let Ok(s) = PaddedBigUint::from_le(&hex!("ca5a61b332a3d65b0f238c8e2b83317395860d1002"));
+    let mut hash = hex!("ff4722f5aeed76eb2e5373df6d1680715bb92e3a8886e4ae9a0c917742c4c909");
+    assert!(verifier.verify_signature(&hash, &r, &s).unwrap());
+    hash[0] ^= 1;
+    assert!(!verifier.verify_signature(&hash, &r, &s).unwrap());
 }

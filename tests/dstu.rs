@@ -2,7 +2,7 @@
 use ua_kep::{DigestAlgorithm, Provider, PureRust};
 
 #[test]
-#[ignore = "external public CMS fixtures, see README"]
+#[ignore = "external public CMS fixtures, see docs/interoperability.md"]
 fn ukrainian_cms() {
     for (name, hash, size) in [
         ("test-gost-czo", DigestAlgorithm::Gost34311, 6),

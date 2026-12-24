@@ -139,3 +139,34 @@ fn openssl_verifies() {
         assert_eq!(output.stdout, DATA);
     }
 }
+
+/// Published examples from DSTU 7564:2014.
+#[test]
+fn kupyna_standard_examples() {
+    use hex_literal::hex;
+    let data: Vec<u8> = (0..=255).collect();
+    for (input, expected) in [
+        (
+            &[][..],
+            hex!("cd5101d1ccdf0d1d1f4ada56e888cd724ca1a0838a3521e7131d4fb78d0f5eb6"),
+        ),
+        (
+            &[0xff],
+            hex!("ea7677ca4526555680441c117982ea14059ea6d0d7124d6ecdb3deec49e890f4"),
+        ),
+        (
+            &data[..64],
+            hex!("08f4ee6f1be6903b324c4e27990cb24ef69dd58dbe84813ee0a52f6631239875"),
+        ),
+        (
+            &data[..95],
+            hex!("1075c8b0cb910f116bda5fa1f19c29cf8ecc75caff7208ba2994b68fc56e8d16"),
+        ),
+        (
+            &data,
+            hex!("d305a32b963d149dc765f68594505d4077024f836c1bf03806e1624ce176c08f"),
+        ),
+    ] {
+        assert_eq!(DigestAlgorithm::Kupyna256.hash(input), expected);
+    }
+}

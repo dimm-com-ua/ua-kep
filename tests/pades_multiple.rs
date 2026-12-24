@@ -230,3 +230,23 @@ fn unsupported_documents_are_refused() {
         assert!(pades::sign_additional(&input, &signer()).is_err(), "{key}");
     }
 }
+
+#[test]
+#[ignore = "requires an isolated pyHanko, see docs/interoperability.md"]
+fn independent_reader() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let python =
+        std::env::var_os("UA_KEP_INTEROP_PYTHON").expect("select a test virtual environment");
+    let first = pades::sign_additional(&with_form(), &signer()).unwrap();
+    let both = pades::sign_additional(&first, &signer()).unwrap();
+    let mut child = Command::new(python)
+        .args(["-I", "tests/verify_pdf_signatures.py"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&both).unwrap();
+    assert!(child.wait().unwrap().success());
+}
