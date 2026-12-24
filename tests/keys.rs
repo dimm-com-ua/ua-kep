@@ -31,7 +31,7 @@ fn synthetic_signing_keys() {
             assert!(KeyStore::open(input, None).is_err());
         }
         if format == KeyFormat::Pkcs12 {
-            assert_eq!(store.certificates(), &[cert.clone()]);
+            assert_eq!(store.certificates(), std::slice::from_ref(&cert));
             let mut damaged = input.to_vec();
             damaged[42] ^= 1;
             assert!(KeyStore::open(&damaged, pass).is_err());

@@ -114,9 +114,11 @@ pub struct BankIdPacket {
     content: Secret,
 }
 impl BankIdPacket {
+    /// Original bytes of the signed JSON object.
     pub fn json(&self) -> &[u8] {
         &self.content
     }
+    /// Attached CMS signature that contained the JSON.
     pub fn signed_cms(&self) -> &[u8] {
         &self.signed
     }

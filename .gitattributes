@@ -1,0 +1,2 @@
+# Fixtures are signed byte for byte. Never convert line endings.
+tests/data/** -text

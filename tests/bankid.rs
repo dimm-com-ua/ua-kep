@@ -45,9 +45,14 @@ fn rejects_wrong_identity_and_damage() {
             ))
         };
     bad(STATIC, &r, &[], &s);
-    bad(STATIC, &o, &[o.clone()], &s);
+    bad(STATIC, &o, std::slice::from_ref(&o), &s);
     bad(DYNAMIC, &r, &[], &o);
-    bad(include_bytes!("data/v6/unsigned.p7m"), &r, &[o.clone()], &s);
+    bad(
+        include_bytes!("data/v6/unsigned.p7m"),
+        &r,
+        std::slice::from_ref(&o),
+        &s,
+    );
     for i in [220, STATIC.len() - 1] {
         let mut changed = STATIC.to_vec();
         changed[i] ^= 1;

@@ -6,7 +6,9 @@ use zeroize::Zeroizing;
 
 /// Obtain fresh authorization for each digest. Never log these values.
 pub struct Authorization {
+    /// OAuth bearer token.
     pub bearer: Zeroizing<String>,
+    /// Signature activation data, when the service requires it.
     pub sad: Option<Zeroizing<String>>,
 }
 

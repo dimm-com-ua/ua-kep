@@ -49,8 +49,11 @@ struct Other {
 /// not the surrounding TimeStampResp. OCSP entries are full OCSPResponse values.
 #[derive(Default, Clone)]
 pub struct Evidence {
+    /// Untrusted issuer candidates, never anchors.
     pub certificates: Vec<Certificate>,
+    /// DER ContentInfo of the signature timestamp.
     pub timestamp_token: Option<Vec<u8>>,
+    /// Full DER OCSPResponse values.
     pub ocsp_responses: Vec<Vec<u8>>,
 }
 
@@ -277,10 +280,11 @@ pub(super) fn verify_cms(
         original,
     )?;
     for choice in env.certificates.0.iter() {
-        if let CertificateChoices::Certificate(c) = choice {
-            if c != &verified.certificate && !evidence.certificates.contains(c) {
-                evidence.certificates.push(c.clone());
-            }
+        if let CertificateChoices::Certificate(c) = choice
+            && c != &verified.certificate
+            && !evidence.certificates.contains(c)
+        {
+            evidence.certificates.push(c.clone());
         }
     }
     Ok((verified, evidence))
@@ -376,46 +380,6 @@ impl Evidence {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::asice::Package;
-
-    #[test]
-    #[ignore = "set UA_KEP_ASICE to a local ASiC-E with timestamp and OCSP"]
-    fn reassemble_external_evidence() -> Result<()> {
-        let raw = std::fs::read(std::env::var_os("UA_KEP_ASICE").unwrap())?;
-        let package = Package::read(&raw)?;
-        let mut env = parse(package.signature())?;
-        let mut signer = env.signer_infos.0.get(0).unwrap().clone();
-        signer.unsigned_attrs = None;
-        env.signer_infos = SignerInfos(SetOfVec::from_iter([signer])?);
-        env.certificates = CertificateSet(SetOfVec::from_iter([CertificateChoices::Certificate(
-            package.signer().clone(),
-        )])?);
-        env.revocations = None;
-        env.version = CmsVersion::V1;
-        let base = ContentInfo {
-            content_type: SIGNED_DATA,
-            content: Any::encode_from(&env)?,
-        }
-        .to_der()?;
-        let plain = Package::assemble(
-            package.name(),
-            package.document().to_vec(),
-            package.manifest().to_vec(),
-            base,
-        )?;
-        let rebuilt = plain.with_evidence(package.evidence().clone())?;
-        assert!(rebuilt.signature() == package.signature());
-        assert_eq!(
-            Package::read(&rebuilt.to_bytes()?)?.document(),
-            package.document()
-        );
-        Ok(())
-    }
-}
-
 pub(super) fn certificate_values(
     evidence: &Evidence,
     report: &super::trust::Validation,
@@ -485,4 +449,44 @@ pub(super) fn attached_fixture(bytes: &[u8], doc: &[u8]) -> Result<Vec<u8>> {
         content: Any::encode_from(&env)?,
     }
     .to_der()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asice::Package;
+
+    #[test]
+    #[ignore = "set UA_KEP_ASICE to a local ASiC-E with timestamp and OCSP"]
+    fn reassemble_external_evidence() -> Result<()> {
+        let raw = std::fs::read(std::env::var_os("UA_KEP_ASICE").unwrap())?;
+        let package = Package::read(&raw)?;
+        let mut env = parse(package.signature())?;
+        let mut signer = env.signer_infos.0.get(0).unwrap().clone();
+        signer.unsigned_attrs = None;
+        env.signer_infos = SignerInfos(SetOfVec::from_iter([signer])?);
+        env.certificates = CertificateSet(SetOfVec::from_iter([CertificateChoices::Certificate(
+            package.signer().clone(),
+        )])?);
+        env.revocations = None;
+        env.version = CmsVersion::V1;
+        let base = ContentInfo {
+            content_type: SIGNED_DATA,
+            content: Any::encode_from(&env)?,
+        }
+        .to_der()?;
+        let plain = Package::assemble(
+            package.name(),
+            package.document().to_vec(),
+            package.manifest().to_vec(),
+            base,
+        )?;
+        let rebuilt = plain.with_evidence(package.evidence().clone())?;
+        assert!(rebuilt.signature() == package.signature());
+        assert_eq!(
+            Package::read(&rebuilt.to_bytes()?)?.document(),
+            package.document()
+        );
+        Ok(())
+    }
 }

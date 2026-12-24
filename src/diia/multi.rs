@@ -68,6 +68,7 @@ fn identifier(id: &str) -> bool {
 }
 
 impl MultiSharingRequest<'_> {
+    /// Offer identifier confirmed by the signed callback.
     pub fn offer_request_id(&self) -> &str {
         &self.offer_id
     }
@@ -197,7 +198,7 @@ fn read_archive(bytes: &[u8], password: &[u8]) -> Result<Entries> {
         || end[8..10] != end[10..12]
         || end[20..] != [0; 2]
         || !(5..=MAX_ENTRIES).contains(&count)
-        || (count - 2) % 3 != 0
+        || !(count - 2).is_multiple_of(3)
         || directory > 1024 * 1024
     {
         return Err(Error::InvalidPacket);

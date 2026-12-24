@@ -12,7 +12,9 @@ use std::fmt;
 use tc_bigint::{ArrayEncoding, PaddedBigUint};
 use tc_binpoly::{BinField, PaddedBinPoly};
 use tc_dstu4145::Dstu4145Curve;
-use tc_ec_core::{BinaryFieldElement, CoordinateSystem, Curve, FieldElement, Point};
+#[cfg(all(feature = "keys", any(feature = "asice", test)))]
+use tc_ec_core::BinaryFieldElement;
+use tc_ec_core::{CoordinateSystem, Curve, FieldElement, Point};
 use tc_ec_key::EcPrivateKey;
 
 pub struct F2mCtCurve {
@@ -101,6 +103,23 @@ impl F2mCtCurve {
         }
         Ok(key)
     }
+
+    /// Affine x of `d * h * Q` for a validated public point Q.
+    #[cfg(feature = "keys")]
+    pub(super) fn agree(
+        &self,
+        public: &Public,
+        scalar: &[u8],
+        peer: &super::F2mCtPoint<'_>,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let key = self.matched(public, scalar)?;
+        let h = self.cofactor.as_ref().ok_or(Error::Key)?;
+        let point = self.point(peer.normalize())?.multiply(h).multiply(key.d());
+        let x = point.x().ok_or(Error::Key)?;
+        let mut out = zeroize::Zeroizing::new(vec![0; x.encoded_length()]);
+        x.encode_to(&mut out);
+        Ok(out)
+    }
 }
 impl<'a> Curve for &'a F2mCtCurve {
     type Field = F2mFieldElement;
@@ -168,7 +187,7 @@ impl fmt::Debug for F2mCtCurve {
     }
 }
 
-#[cfg(feature = "keys")]
+#[cfg(all(feature = "keys", any(feature = "asice", test)))]
 pub(crate) fn compressed(params: &der::asn1::Any, scalar: &[u8]) -> Result<Vec<u8>> {
     let (curve, size) = super::domain(params)?;
     let domain = Public {

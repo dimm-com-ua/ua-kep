@@ -22,27 +22,40 @@ const IIT: Oid = Oid::new_unwrap("1.3.6.1.4.1.19398.1.1.1.2");
 const MAX_KEY: usize = 64 * 1024;
 type Secret = Zeroizing<Vec<u8>>;
 
+/// Container a key was read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyFormat {
+    /// Unencrypted PKCS#8.
     Pkcs8,
+    /// Password-protected PKCS#8.
     EncryptedPkcs8,
+    /// PFX or P12.
     Pkcs12,
+    /// Key-6.dat in the IIT format.
     Key6Iit,
+    /// Key-6.dat with Ukrainian PBES2 encryption.
     Key6Pbes2,
 }
+/// Type of a private key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyAlgorithm {
+    /// ECDSA P-256.
     P256,
+    /// ECDSA P-384.
     P384,
+    /// ECDSA P-521.
     P521,
+    /// RSA with 2048, 3072 or 4096 bits.
     Rsa,
+    /// DSTU 4145-2002.
     Dstu4145,
 }
 
 /// Deliberately neither Debug nor Serialize. Only the primary signing key is exposed.
 pub struct KeyStore {
+    /// Container this key was read from.
     pub format: KeyFormat,
     algorithm: KeyAlgorithm,
     local_id: Option<[u8; 32]>,
@@ -207,9 +220,11 @@ impl KeyStore {
     pub fn bits(&self) -> u16 {
         self.bits
     }
+    /// Type of the private key.
     pub fn algorithm(&self) -> KeyAlgorithm {
         self.algorithm
     }
+    /// Untrusted certificates found in the container.
     pub fn certificates(&self) -> &[Certificate] {
         &self.certificates
     }

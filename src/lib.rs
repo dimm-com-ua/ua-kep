@@ -1,9 +1,16 @@
-//! Ukrainian electronic signatures and offline verification.
+//! Sign and verify Ukrainian electronic documents: CMS / CAdES, ASiC-E/S, PDF and XML
+//! with DSTU 4145, ECDSA and RSA keys.
 //!
-//! [Provider] signs detached CMS and verifies it against a configured key.
-//! With the default features, use `VerificationReport::auto` for format
-//! detection and integrity checks. Use `auto_with_policy` and your own
-//! trust anchors when you need a trust decision. Neither grants legal authority.
+//! | Task | Start here |
+//! | --- | --- |
+//! | Open Key-6.dat, PFX or PKCS#8 | `keys::KeyStore` |
+//! | Sign a file, get a detached `.p7s` | [`Provider::sign_detached`] |
+//! | Check a file of any supported format | `VerificationReport::auto_with_policy` |
+//! | Configure trusted roots | `asice::trust::TrustStore` |
+//! | Work with archives | `asice::Package` |
+//! | Sign a PDF, alone or with other parties | `pades::sign`, `pades::sign_additional` |
+//! | Use a token, HSM or remote service | `pkcs11`, `remote`, `DigestSigner` |
+//! | Receive documents from Diia or BankID | `diia`, `keys::KeyStore::open_bankid` |
 //!
 //! ```
 //! # #[cfg(feature="pure-rust")]
@@ -14,8 +21,17 @@
 //! assert!(!report.is_trusted());
 //! # }
 //! ```
+//!
+//! An integrity check proves that the bytes match a key. A trust decision needs
+//! your own trust anchors. Neither establishes legal authority.
+//!
+//! The [guide](https://github.com/dimm-com-ua/ua-kep/blob/main/docs/guide.md) lists the
+//! exact profiles and limits. The
+//! [examples](https://github.com/dimm-com-ua/ua-kep/tree/main/examples) are complete programs.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
+#![warn(missing_docs)]
 
 use cms::{content_info::ContentInfo, signed_data::SignedData};
 pub use der::{Decode, DecodePem};
@@ -36,80 +52,109 @@ pub use pure::{DigestAlgorithm, PureRust, RsaScheme, VerifiedContent};
 #[allow(unsafe_code)]
 pub mod iit;
 
+/// Reason an operation was refused. Messages contain no document or key data.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// A token, HSM or signing service failed.
     #[error("external signing provider failed")]
     ExternalProvider,
+    /// Login or signature authorization was refused.
     #[error("external signing authorization failed")]
     Authorization,
+    /// No token or key matched, or more than one did.
     #[error("expected exactly one matching token or key")]
     KeySelection,
+    /// The container holds no certificate and none was supplied.
     #[error("a signer certificate is required")]
     MissingCertificate,
+    /// None of the certificates matches a key and may sign.
     #[error("no matching signing certificate")]
     NoSigningCertificate,
+    /// The matching certificate starts in the future.
     #[error("the signing certificate is not valid yet")]
     NotYetValid,
+    /// The matching certificate has expired.
     #[error("the signing certificate has expired")]
     ExpiredCertificate,
+    /// The certificate is meant for another purpose, such as encryption.
     #[error("the certificate cannot be used for document signing")]
     SigningUsage,
+    /// Uniform failure for encrypted packets, without details by design.
     #[cfg(feature = "keys")]
     #[error("invalid encrypted packet, key or signature")]
     InvalidPacket,
+    /// Authenticated evidence shows revocation at the validation time.
     #[cfg(feature = "asice")]
     #[error("certificate reported revoked")]
     Revoked,
+    /// A trust policy check failed.
     #[cfg(feature = "asice")]
     #[error("trust validation: {0}")]
     Trust(&'static str),
+    /// The certificate path was rejected.
     #[cfg(feature = "asice")]
     #[error("certificate path: {0}")]
     Path(#[from] webpki::Error),
+    /// The archive is malformed or outside the supported profile.
     #[cfg(feature = "asice")]
     #[error("invalid or unsupported ASiC-E package: {0}")]
     Package(&'static str),
+    /// ZIP structure error.
     #[cfg(any(feature = "asice", feature = "multi-sharing"))]
     #[error("ZIP: {0}")]
     Zip(#[from] zip::result::ZipError),
+    /// File or stream error.
     #[cfg(any(feature = "asice", feature = "multi-sharing"))]
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
+    /// ASN.1 decoding error.
     #[error("invalid ASN.1: {0}")]
     Der(#[from] der::Error),
+    /// The input uses a profile or algorithm that this library does not support.
     #[error("unsupported signature profile or algorithm")]
     Unsupported,
+    /// Wrong password or a damaged PFX container.
     #[cfg(feature = "keys")]
     #[error("PKCS#12 integrity check failed")]
     ContainerIntegrity,
+    /// The container is authentic, but its protected key cannot be opened.
     #[cfg(feature = "keys")]
     #[error("cannot open a protected key bag in authenticated PKCS#12")]
     ProtectedKeyBag,
+    /// The container is authentic, but its key cannot be decoded.
     #[cfg(feature = "keys")]
     #[error("cannot decode the private key in authenticated PKCS#12")]
     KeyEncoding,
+    /// The key is invalid or does not match the certificate.
     #[error("invalid private key or certificate mismatch")]
     Key,
+    /// This provider can only verify.
     #[error("no signing key loaded")]
     NoKey,
+    /// The document, signature or signed attributes were changed.
     #[error("signature or signed attributes do not match")]
     InvalidSignature,
+    /// Another IIT SDK session is active.
     #[cfg(feature = "iit")]
     #[error("IIT SDK session already in use or poisoned")]
     IitBusy,
+    /// The IIT bridge library could not be loaded.
     #[cfg(feature = "iit")]
     #[error("IIT bridge unavailable: {0}")]
     Bridge(#[from] libloading::Error),
+    /// Error code returned by the IIT SDK.
     #[cfg(feature = "iit")]
     #[error("IIT operation failed with code {0}")]
     Iit(std::ffi::c_ulong),
 }
 
+/// Result with the library [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// A provider never switches implementations after a failed operation.
 pub trait Provider {
+    /// Create a detached DER CMS signature over the exact bytes.
     fn sign_detached(&self, data: &[u8]) -> Result<Vec<u8>>;
     /// Providers may include a signed XML MIME type for ASiC-E.
     #[cfg(feature = "asice")]
@@ -224,3 +269,22 @@ pub use pure::external::{DigestSigner, SigningAlgorithm};
 pub mod pkcs11;
 #[cfg(feature = "remote")]
 pub mod remote;
+
+// Compile the code blocks of the documentation files as tests.
+#[cfg(all(
+    doctest,
+    feature = "online",
+    feature = "multi-sharing",
+    feature = "pades",
+    feature = "xades",
+    feature = "pkcs11",
+    feature = "remote"
+))]
+mod documentation {
+    #[doc = include_str!("../README.md")]
+    struct Readme;
+    #[doc = include_str!("../README.uk.md")]
+    struct ReadmeUk;
+    #[doc = include_str!("../docs/guide.md")]
+    struct Guide;
+}

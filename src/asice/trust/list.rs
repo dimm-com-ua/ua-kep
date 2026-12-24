@@ -46,18 +46,23 @@ pub struct TrustedList {
     certs: Vec<Certificate>,
 }
 impl TrustedList {
+    /// Two-letter scheme territory.
     pub fn territory(&self) -> &str {
         &self.territory
     }
+    /// Sequence number. Persist it as the minimum for the next refresh.
     pub fn sequence(&self) -> u64 {
         self.sequence
     }
+    /// Issue time in Unix seconds.
     pub fn issued_at(&self) -> u64 {
         self.issued
     }
+    /// Expiry time in Unix seconds.
     pub fn next_update(&self) -> u64 {
         self.expires
     }
+    /// Issuer candidates found in the list, never trust anchors.
     pub fn certificates(&self) -> &[Certificate] {
         &self.certs
     }

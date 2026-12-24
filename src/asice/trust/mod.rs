@@ -36,15 +36,21 @@ pub struct TrustStore {
     local: Vec<Certificate>,
     directory: CaDirectory,
     lists: Vec<TrustedList>,
+    policy: path::Policy,
 }
 /// A successful validation under the explicit trust store and this module's policy.
 pub struct Validation {
+    /// Trusted signature timestamp in Unix seconds, the instant of validation.
     pub timestamp_unix: u64,
+    /// Archive timestamps in Unix seconds, oldest first.
     pub archive_times: Vec<u64>,
+    /// Result of the separate qualified profile check.
     pub qualification: crate::report::Qualification,
     /// Leaf first, then intermediates and finally the configured trust anchor.
     pub signer_path: Vec<Certificate>,
+    /// Timestamp authority first, then its issuers up to the anchor.
     pub tsa_path: Vec<Certificate>,
+    /// DER CRLs used, including downloaded ones. Save them for offline replay.
     pub crls: Vec<Vec<u8>>,
 }
 
@@ -89,6 +95,7 @@ pub(crate) fn certificates(bytes: &[u8]) -> Result<Vec<Certificate>> {
 }
 
 impl TrustStore {
+    /// Trust exactly these self-signed roots.
     pub fn new(roots: Vec<Certificate>) -> Result<Self> {
         if roots.is_empty() || roots.iter().any(|c| !path::issuer_of(c, c)) {
             return Err(Error::Trust(
@@ -100,7 +107,43 @@ impl TrustStore {
             local: Vec::new(),
             directory: CaDirectory::default(),
             lists: vec![],
+            policy: path::Policy::default(),
         })
+    }
+
+    /// Admit further issuing CAs whose only extended key usage is the Gryada-301
+    /// hardware marker, by SHA-256 of their DER. Known State Tax Service CAs are
+    /// built in. Use this when a provider rotates its CA before a library update.
+    ///
+    /// This grants no trust. The CA must still chain to a configured root, and
+    /// every other check applies. Obtain the fingerprints from an authenticated source.
+    pub fn with_hardware_ca_pins(mut self, pins: &[[u8; 32]]) -> Self {
+        self.policy.hardware_cas.extend_from_slice(pins);
+        self
+    }
+
+    /// Accept an additional extended key usage on signer certificates, given as
+    /// a dotted OID. By default a signer certificate either has no extended key
+    /// usage or lists `id-kp-documentSigning`. Some providers mark organization
+    /// seals with their own purpose. Check the certificate policy of the provider
+    /// before accepting one. Timestamp and OCSP certificates are unaffected.
+    ///
+    /// ```
+    /// # use ua_kep::{Certificate, Result, asice::trust::TrustStore};
+    /// # fn configure(roots: Vec<Certificate>, seal_purpose: &str) -> Result<TrustStore> {
+    /// TrustStore::new(roots)?.with_signer_purpose(seal_purpose)
+    /// # }
+    /// ```
+    pub fn with_signer_purpose(mut self, oid: &str) -> Result<Self> {
+        let oid = ObjectIdentifier::new(oid).map_err(|_| Error::Trust("invalid purpose OID"))?;
+        // These purposes belong to services and must not identify a document signer.
+        if ["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.9", "2.5.29.37.0"]
+            .contains(&oid.to_string().as_str())
+        {
+            return Err(Error::Trust("purpose reserved for services"));
+        }
+        self.policy.signer_purposes.push(oid);
+        Ok(self)
     }
 
     /// Official CZO certificate bundle. Fetch separately using a bounded transport.
@@ -346,6 +389,7 @@ impl<'a> Context<'a> {
             &self.store.roots,
             role,
             at,
+            &self.store.policy,
         )
     }
     fn validate(&mut self, signer: &Certificate) -> Result<Validation> {

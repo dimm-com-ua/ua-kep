@@ -177,8 +177,18 @@ pub(super) enum Role {
 // non-critical EKU. WebPKI applies its validator to every path element. Allow
 // this exact marker provisionally, then bind it to known intermediate DERs.
 const HARDWARE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.19398.1.1.8.31");
-struct DpsUsage(webpki::KeyPurposeId<'static>);
-impl webpki::ExtendedKeyUsageValidator for DpsUsage {
+struct Usage<'a> {
+    required: webpki::KeyPurposeId<'static>,
+    extra: &'a [ObjectIdentifier],
+}
+
+/// Caller-approved additions. The default keeps the built-in policy.
+#[derive(Default)]
+pub(super) struct Policy {
+    pub(super) hardware_cas: Vec<[u8; 32]>,
+    pub(super) signer_purposes: Vec<ObjectIdentifier>,
+}
+impl webpki::ExtendedKeyUsageValidator for Usage<'_> {
     fn validate(
         &self,
         iter: webpki::KeyPurposeIdIter<'_, '_>,
@@ -190,7 +200,11 @@ impl webpki::ExtendedKeyUsageValidator for DpsUsage {
             let purpose = purpose?;
             count += 1;
             hardware |= purpose == webpki::KeyPurposeId::new(HARDWARE.as_bytes());
-            permitted |= purpose == self.0;
+            permitted |= purpose == self.required
+                || self
+                    .extra
+                    .iter()
+                    .any(|oid| purpose == webpki::KeyPurposeId::new(oid.as_bytes()));
         }
         if count == 0 || permitted || (count == 1 && hardware) {
             Ok(())
@@ -199,21 +213,23 @@ impl webpki::ExtendedKeyUsageValidator for DpsUsage {
         }
     }
 }
-fn check_hardware_eku(c: &Certificate, intermediate: bool) -> Result<()> {
+fn check_hardware_eku(c: &Certificate, intermediate: bool, policy: &Policy) -> Result<()> {
     use sha2::{Digest, Sha256};
-    if let Some((critical, eku)) = c.tbs_certificate.get::<ExtendedKeyUsage>()? {
-        if eku.0.as_slice() == [HARDWARE] {
-            let known = [
-                hex!("5e7d58c786cd587c062f3cd3c2378b251d86f6d01dbfdcdbd224a75b498969a7"),
-                hex!("855e9cdc1a3396282dd0e5054b47e1133ca0b1beef3a71ea2781241e0d21d2f2"),
-                hex!("bb2d90aa2d801e9196cd0cc7ad0190914c8d2ac8c2ad458247874debcee140e5"),
-                hex!("4b36768e138d3543b07a2df8ed32e68f363a3479e674be9f18100645207ab854"),
-            ];
-            if critical || !intermediate || !known.contains(&Sha256::digest(c.to_der()?).into()) {
-                return Err(Error::Trust(
-                    "hardware marker does not grant signing permission",
-                ));
-            }
+    if let Some((critical, eku)) = c.tbs_certificate.get::<ExtendedKeyUsage>()?
+        && eku.0.as_slice() == [HARDWARE]
+    {
+        let known = [
+            hex!("5e7d58c786cd587c062f3cd3c2378b251d86f6d01dbfdcdbd224a75b498969a7"),
+            hex!("855e9cdc1a3396282dd0e5054b47e1133ca0b1beef3a71ea2781241e0d21d2f2"),
+            hex!("bb2d90aa2d801e9196cd0cc7ad0190914c8d2ac8c2ad458247874debcee140e5"),
+            hex!("4b36768e138d3543b07a2df8ed32e68f363a3479e674be9f18100645207ab854"),
+        ];
+        let id: [u8; 32] = Sha256::digest(c.to_der()?).into();
+        if critical || !intermediate || !(known.contains(&id) || policy.hardware_cas.contains(&id))
+        {
+            return Err(Error::Trust(
+                "hardware marker does not grant signing permission",
+            ));
         }
     }
     Ok(())
@@ -225,6 +241,7 @@ pub(super) fn path(
     roots: &[Certificate],
     role: Role,
     at: u64,
+    policy: &Policy,
 ) -> Result<Vec<Certificate>> {
     let t = &leaf.tbs_certificate;
     let ku = t
@@ -236,7 +253,7 @@ pub(super) fn path(
     {
         return Err(Error::Trust("incorrect signing key usage"));
     }
-    check_hardware_eku(leaf, false)?;
+    check_hardware_eku(leaf, false, policy)?;
     let usage = match role {
         Role::Signer => webpki::KeyPurposeId::new(&[43, 6, 1, 5, 5, 7, 3, 36]),
         Role::Tsa => {
@@ -281,14 +298,21 @@ pub(super) fn path(
         &anchors,
         &intermediates,
         UnixTime::since_unix_epoch(std::time::Duration::from_secs(at)),
-        DpsUsage(usage),
+        Usage {
+            required: usage,
+            extra: if matches!(role, Role::Signer) {
+                &policy.signer_purposes
+            } else {
+                &[]
+            },
+        },
         None,
         None,
     )?;
     let mut chain = vec![leaf.clone()];
     for intermediate in selected.intermediate_certificates() {
         let parsed = Certificate::from_der(intermediate.der().as_ref())?;
-        check_hardware_eku(&parsed, true)?;
+        check_hardware_eku(&parsed, true, policy)?;
         chain.push(parsed);
     }
     let index = anchors
@@ -315,6 +339,77 @@ fn hardware_eku_is_not_signing_authority() {
             .to_extension(&cert.tbs_certificate.subject, &[])
             .unwrap(),
     ]);
-    assert!(check_hardware_eku(&cert, false).is_err());
-    assert!(check_hardware_eku(&cert, true).is_err());
+    let ext = cert.tbs_certificate.extensions.as_mut().unwrap();
+    ext[0].critical = false;
+    let mut policy = Policy::default();
+    assert!(check_hardware_eku(&cert, false, &policy).is_err());
+    assert!(check_hardware_eku(&cert, true, &policy).is_err());
+    // An explicit fingerprint admits this intermediate only, never a leaf.
+    use sha2::{Digest, Sha256};
+    policy
+        .hardware_cas
+        .push(Sha256::digest(cert.to_der().unwrap()).into());
+    assert!(check_hardware_eku(&cert, true, &policy).is_ok());
+    assert!(check_hardware_eku(&cert, false, &policy).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn signer_purpose_is_opt_in() {
+    use der::asn1::BitString;
+    use p256::{
+        ecdsa::{Signature, SigningKey, signature::Signer},
+        pkcs8::DecodePrivateKey,
+    };
+    use x509_cert::ext::{AsExtension, pkix::KeyUsages};
+    const SEAL: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.3.4.5");
+    let key =
+        SigningKey::from_pkcs8_der(include_bytes!("../../../tests/data/test-only.pk8")).unwrap();
+    let sign = |c: &mut Certificate| {
+        let sig: Signature = key.sign(&c.tbs_certificate.to_der().unwrap());
+        c.signature = BitString::from_bytes(sig.to_der().as_bytes()).unwrap();
+    };
+    let mut root = Certificate::from_der(include_bytes!("../../../tests/data/test.cer")).unwrap();
+    let name = root.tbs_certificate.subject.clone();
+    root.tbs_certificate.extensions = Some(vec![
+        BasicConstraints {
+            ca: true,
+            path_len_constraint: Some(0),
+        }
+        .to_extension(&name, &[])
+        .unwrap(),
+        KeyUsage(KeyUsages::KeyCertSign.into())
+            .to_extension(&name, &[])
+            .unwrap(),
+    ]);
+    sign(&mut root);
+    let mut leaf = root.clone();
+    leaf.tbs_certificate.serial_number = 7u32.into();
+    leaf.tbs_certificate.subject = "CN=synthetic seal".parse().unwrap();
+    leaf.tbs_certificate.extensions = Some(vec![
+        KeyUsage(KeyUsages::DigitalSignature.into())
+            .to_extension(&name, &[])
+            .unwrap(),
+        ExtendedKeyUsage(vec![SEAL])
+            .to_extension(&name, &[])
+            .unwrap(),
+    ]);
+    sign(&mut leaf);
+    let at = root
+        .tbs_certificate
+        .validity
+        .not_before
+        .to_unix_duration()
+        .as_secs();
+    let check = |store: &TrustStore, role| path(&leaf, &[], &store.roots, role, at, &store.policy);
+    let store = || TrustStore::new(vec![root.clone()]).unwrap();
+    assert!(check(&store(), Role::Signer).is_err());
+    let open = store().with_signer_purpose("1.2.3.4.5").unwrap();
+    assert_eq!(check(&open, Role::Signer).unwrap().len(), 2);
+    assert!(check(&open, Role::Responder).is_err());
+    let other = store().with_signer_purpose("1.2.3.4.6").unwrap();
+    assert!(check(&other, Role::Signer).is_err());
+    for bad in ["", "seal", "1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.9"] {
+        assert!(store().with_signer_purpose(bad).is_err());
+    }
 }

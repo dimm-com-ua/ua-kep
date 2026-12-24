@@ -4,18 +4,24 @@ use x509_cert::ext::pkix::{
     name::{DistributionPointName, GeneralName},
 };
 
+/// Kind of network request a [`Transport`] may be asked to make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Service {
+    /// Download issuer certificates.
     Issuer,
+    /// Request an RFC 3161 timestamp.
     Timestamp,
+    /// Query certificate status.
     Ocsp,
+    /// Download a revocation list.
     Crl,
 }
 
 /// An implementation must authorize the exact endpoint before sending any bytes.
 /// The URL comes from an untrusted certificate, never from a trust configuration.
 pub trait Transport {
+    /// Send `request` (empty for downloads) and return the response body.
     fn fetch(&self, service: Service, uri: &str, request: &[u8]) -> Result<Vec<u8>>;
 }
 
@@ -48,16 +54,16 @@ fn location(cert: &Certificate, service: Service) -> Result<String> {
         .get::<AuthorityInfoAccessSyntax>()?
         .map(|(_, a)| a.0)
         .unwrap_or_default();
-    if service == Service::Timestamp {
-        if let Some((_, a)) = t.get::<SubjectInfoAccessSyntax>()? {
-            locations.extend(a.0);
-        }
+    if service == Service::Timestamp
+        && let Some((_, a)) = t.get::<SubjectInfoAccessSyntax>()?
+    {
+        locations.extend(a.0);
     }
     for entry in locations {
-        if entry.access_method.to_string() == oid {
-            if let GeneralName::UniformResourceIdentifier(uri) = entry.access_location {
-                return Ok(uri.as_str().to_owned());
-            }
+        if entry.access_method.to_string() == oid
+            && let GeneralName::UniformResourceIdentifier(uri) = entry.access_location
+        {
+            return Ok(uri.as_str().to_owned());
         }
     }
     Err(Error::Trust("missing service endpoint"))
@@ -95,6 +101,7 @@ impl Context<'_> {
     }
 }
 
+/// Blocking HTTPS transport with an explicit list of allowed endpoints.
 #[cfg(feature = "online")]
 pub struct Https {
     agent: ureq::Agent,

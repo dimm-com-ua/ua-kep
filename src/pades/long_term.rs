@@ -11,8 +11,11 @@ use lopdf::Stream;
 /// Target for a timestamped signature. The basic profile remains available via sign().
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
+    /// Basic signature without trusted time.
     B,
+    /// Signature with a trusted timestamp.
     T,
+    /// Timestamp plus certificates and revocation evidence for offline validation.
     Lt,
 }
 

@@ -1,12 +1,19 @@
 [package]
 name = "ua-kep"
-version = "1.2.2"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dimm-com-ua/ua-kep"
-exclude = [".samples/**", ".DS_Store"]
+exclude = [".samples/**", ".DS_Store", "/.github", "/.zed", "/fuzz"]
+documentation = "https://docs.rs/ua-kep"
+readme = "README.md"
+keywords = ["dstu", "cades", "pades", "asic", "signature"]
+categories = ["cryptography"]
 description = "Ukrainian electronic signatures in Rust: CMS, CAdES, ASiC-E/S, PAdES, XAdES, RSA, ECDSA and DSTU 4145 signing and verification"
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 pkcs11 = ["pure-rust", "dep:cryptoki"]
@@ -86,3 +93,39 @@ required-features = ["asice"]
 [[example]]
 name = "trust"
 required-features = ["online"]
+
+[[example]]
+name = "approval_chain"
+required-features = ["keys"]
+
+[[example]]
+name = "check_incoming"
+required-features = ["asice"]
+
+[[example]]
+name = "diia_signing"
+required-features = ["keys"]
+
+[[example]]
+name = "document_package"
+required-features = ["asice"]
+
+[[example]]
+name = "find_certificate"
+required-features = ["keys", "asice"]
+
+[[example]]
+name = "hardware_token"
+required-features = ["pkcs11"]
+
+[[example]]
+name = "long_term_pdf"
+required-features = ["online", "keys", "pades"]
+
+[[example]]
+name = "sign_contract"
+required-features = ["keys", "pades"]
+
+[[example]]
+name = "sign_with_key"
+required-features = ["keys"]

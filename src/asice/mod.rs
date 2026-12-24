@@ -137,10 +137,14 @@ fn render<'a>(docs: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>) -> V
     xml.into_bytes()
 }
 
+/// One payload of an archive.
 #[derive(Clone)]
 pub struct Document {
+    /// Flat ASCII file name.
     pub name: String,
+    /// Media type recorded in the signed manifest.
     pub mime: String,
+    /// Exact file bytes.
     pub data: Vec<u8>,
 }
 fn validate_docs(docs: &[Document]) -> Result<()> {
@@ -161,6 +165,7 @@ fn validate_docs(docs: &[Document]) -> Result<()> {
     }
     Ok(())
 }
+/// Generate the exact manifest bytes for several documents, for a detached signer.
 pub fn manifest_many(docs: &[Document]) -> Result<Vec<u8>> {
     validate_docs(docs)?;
     Ok(render(docs.iter().map(|d| {
@@ -180,12 +185,15 @@ pub struct Package {
 }
 
 impl Package {
+    /// All payloads in manifest order.
     pub fn documents(&self) -> &[Document] {
         &self.docs
     }
+    /// True for ASiC-S, false for ASiC-E.
     pub fn is_simple(&self) -> bool {
         self.xml.is_none()
     }
+    /// Exact bytes covered by the CMS signature: the manifest for ASiC-E, the payload for ASiC-S.
     pub fn signed_bytes(&self) -> &[u8] {
         self.xml.as_deref().unwrap_or_else(|| self.document())
     }
@@ -193,9 +201,11 @@ impl Package {
     pub fn name(&self) -> &str {
         &self.docs[0].name
     }
+    /// Media type of the first payload.
     pub fn mime_type(&self) -> &str {
         &self.docs[0].mime
     }
+    /// Bytes of the first payload.
     pub fn document(&self) -> &[u8] {
         &self.docs[0].data
     }
@@ -203,16 +213,20 @@ impl Package {
     pub fn manifest(&self) -> &[u8] {
         self.signed_bytes()
     }
+    /// Detached DER CMS signature.
     pub fn signature(&self) -> &[u8] {
         &self.signature
     }
+    /// Certificate that made the signature. Its trust is not established here.
     pub fn signer(&self) -> &Certificate {
         &self.signer
     }
+    /// Embedded timestamp, certificates and OCSP responses, not yet validated.
     pub fn evidence(&self) -> &Evidence {
         &self.evidence
     }
 
+    /// Create a single-document ASiC-E archive.
     pub fn sign(name: &str, mime: &str, data: Vec<u8>, provider: &dyn Provider) -> Result<Self> {
         let xml = manifest(name, mime, &data)?;
         let signature = provider.sign_manifest(&xml)?;
@@ -224,12 +238,14 @@ impl Package {
         Self::assemble_many(vec![(name.to_owned(), data)], xml, signature)
     }
 
+    /// Create an ASiC-E archive with 1 to 32 documents under one signature.
     pub fn sign_many(docs: Vec<Document>, provider: &dyn Provider) -> Result<Self> {
         let xml = manifest_many(&docs)?;
         let signature = provider.sign_manifest(&xml)?;
         Self::build(docs, Some(xml), signature)
     }
 
+    /// Combine files, their exact manifest and an external signature. All three are checked.
     pub fn assemble_many(
         files: Vec<(String, Vec<u8>)>,
         xml: Vec<u8>,
@@ -249,6 +265,7 @@ impl Package {
         )
     }
 
+    /// Create an ASiC-S archive with one payload.
     pub fn sign_simple(name: &str, data: Vec<u8>, provider: &dyn Provider) -> Result<Self> {
         if !valid_name(name) || data.len() > MAX_DATA {
             return Err(Error::Package("invalid document"));
@@ -257,6 +274,7 @@ impl Package {
         Self::assemble_simple(name, data, signature)
     }
 
+    /// Combine one payload and its existing detached DER signature into ASiC-S.
     pub fn assemble_simple(name: &str, data: Vec<u8>, signature: Vec<u8>) -> Result<Self> {
         Self::build(
             vec![Document {
@@ -312,6 +330,7 @@ impl Package {
         Self::build(self.docs, self.xml, signature)
     }
 
+    /// Read a single-document ASiC-E archive and check its integrity. See [`Package::read_any`].
     pub fn read(bytes: &[u8]) -> Result<Self> {
         let p = Self::read_any(bytes)?;
         if p.is_simple() || p.docs.len() != 1 {
@@ -430,6 +449,7 @@ impl Package {
         }
     }
 
+    /// Serialize the archive.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let mut files = vec![("mimetype", if self.is_simple() { SIMPLE } else { MIME })];
