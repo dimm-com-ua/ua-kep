@@ -2,7 +2,7 @@
 
 This project follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 1.3.0 - 2026-12-24
 
 No breaking changes to the public API.
 

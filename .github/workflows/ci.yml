@@ -75,7 +75,7 @@ jobs:
         with:
           tool: cargo-fuzz
       - run: sh fuzz/seed.sh
-      - run: cd fuzz && cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=${{ github.event_name == 'schedule' && 900 || 60 }} -timeout=20
+      - run: cd fuzz && cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=${{ github.event_name == 'schedule' && 900 || 60 }} -timeout=20
   latest-dependencies:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
