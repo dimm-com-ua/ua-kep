@@ -1,19 +1,28 @@
 //! External signing. Construct the signed attributes locally and check the returned signature.
 use super::*;
 
+/// Algorithm requested from an external signer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SigningAlgorithm {
+    /// ECDSA P-256 with SHA-256.
     EcdsaP256,
+    /// ECDSA P-384 with SHA-384.
     EcdsaP384,
+    /// ECDSA P-521 with SHA-512.
     EcdsaP521,
+    /// RSA PKCS#1 v1.5 with SHA-256.
     RsaPkcs1Sha256,
+    /// RSA-PSS with SHA-256 and a 32-byte salt.
     RsaPssSha256,
+    /// DSTU 4145 with GOST 34.311.
     DstuGost34311,
+    /// DSTU 4145 with Kupyna-256.
     DstuKupyna256,
 }
 
 impl SigningAlgorithm {
+    /// Hash function applied before the external call.
     pub fn digest(self) -> DigestAlgorithm {
         match self {
             Self::EcdsaP256 | Self::RsaPkcs1Sha256 | Self::RsaPssSha256 => DigestAlgorithm::Sha256,
@@ -40,6 +49,7 @@ impl SigningAlgorithm {
 /// for ECDSA, little-endian r || s for DSTU and the full signature for RSA.
 /// PSS uses SHA-256, MGF1-SHA256 and a 32-byte salt.
 pub trait DigestSigner: Send + Sync {
+    /// Sign `digest` as is. Do not hash it again.
     fn sign_digest(&self, algorithm: SigningAlgorithm, digest: &[u8]) -> Result<Vec<u8>>;
 }
 

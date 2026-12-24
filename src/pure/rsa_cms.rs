@@ -13,10 +13,13 @@ const RSA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.
 const RSA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12");
 const RSA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
 
+/// RSA signature padding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum RsaScheme {
+    /// PKCS#1 v1.5, for recipients that require it.
     Pkcs1v15,
+    /// PSS with MGF1 and a digest-length salt, the default.
     Pss,
 }
 

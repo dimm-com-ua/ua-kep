@@ -13,17 +13,26 @@ fn id(s: &SignerInfo) -> [u8; 32] {
 
 /// Integrity result for one signature. A failed check never authenticates the named certificate.
 pub struct SignatureCheck {
+    /// SHA-256 of the signature value.
     pub id: [u8; 32],
+    /// Identifier of the countersigned signature, or None for a primary one.
     pub parent: Option<[u8; 32]>,
+    /// Certificate named by the signature.
     pub certificate: Certificate,
+    /// Dotted OID of the signature algorithm.
     pub signature_oid: String,
+    /// Hash function on success, otherwise the reason this signature failed.
     pub digest: Result<DigestAlgorithm>,
 }
+/// Individual results for every signature in a CMS container.
 pub struct SignatureSet {
+    /// Exact signed bytes.
     pub content: Vec<u8>,
+    /// Primary signatures and countersignatures.
     pub signatures: Vec<SignatureCheck>,
 }
 impl SignatureSet {
+    /// Fail unless every signature is valid. Does not check who signed.
     pub fn require_valid(&self) -> Result<()> {
         if self.signatures.is_empty() || self.signatures.iter().any(|s| s.digest.is_err()) {
             Err(Error::InvalidSignature)

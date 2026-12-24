@@ -301,7 +301,7 @@ pub(super) fn iit(enc: &Encrypted<'_>, password: &str) -> Result<Secret> {
     if p.mac.as_bytes().len() != 4
         || body.is_empty()
         || tail.len() > 7
-        || (body.len() + tail.len()) % 8 != 0
+        || !(body.len() + tail.len()).is_multiple_of(8)
     {
         return Err(Error::Key);
     }

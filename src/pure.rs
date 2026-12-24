@@ -62,13 +62,19 @@ fn algorithm(oid: ObjectIdentifier) -> AlgorithmIdentifierOwned {
     }
 }
 
+/// Supported hash functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[non_exhaustive]
 pub enum DigestAlgorithm {
+    /// SHA-256.
     Sha256,
+    /// SHA-384.
     Sha384,
+    /// SHA-512.
     Sha512,
+    /// GOST 34.311 with the Ukrainian DKE 1 table.
     Gost34311,
+    /// DSTU 7564 (Kupyna) with a 256-bit result.
     Kupyna256,
 }
 
@@ -82,6 +88,7 @@ impl DigestAlgorithm {
             Self::Kupyna256 => dstu::KUPYNA,
         }
     }
+    /// Hash data and return the raw digest.
     pub fn hash(self, data: &[u8]) -> Vec<u8> {
         use gost94::Digest as _;
         match self {
@@ -167,9 +174,13 @@ enum PublicKey {
 
 /// Integrity only. The embedded signer certificate is not a trust anchor.
 pub struct VerifiedContent {
+    /// Exact signed bytes.
     pub content: Vec<u8>,
+    /// Signer certificate from the container, not trusted yet.
     pub certificate: Certificate,
+    /// Hash function used by the signature.
     pub digest: DigestAlgorithm,
+    /// Dotted OID of the CMS signature algorithm.
     pub signature_oid: String,
 }
 
@@ -181,6 +192,7 @@ pub struct PureRust {
 }
 
 impl PureRust {
+    /// Verify against one pinned certificate, without a signing key.
     pub fn verifier(cert: Certificate) -> Result<Self> {
         let public = PublicKey::parse(&cert.tbs_certificate.subject_public_key_info)?;
         Ok(Self {
@@ -297,6 +309,7 @@ struct AlgorithmProtection {
 #[derive(Clone, Copy)]
 enum CmsProfile {
     Basic,
+    #[cfg_attr(not(feature = "asice"), allow(dead_code))]
     Manifest,
     #[cfg(feature = "asice")]
     Timed,

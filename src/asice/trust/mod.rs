@@ -40,12 +40,17 @@ pub struct TrustStore {
 }
 /// A successful validation under the explicit trust store and this module's policy.
 pub struct Validation {
+    /// Trusted signature timestamp in Unix seconds, the instant of validation.
     pub timestamp_unix: u64,
+    /// Archive timestamps in Unix seconds, oldest first.
     pub archive_times: Vec<u64>,
+    /// Result of the separate qualified profile check.
     pub qualification: crate::report::Qualification,
     /// Leaf first, then intermediates and finally the configured trust anchor.
     pub signer_path: Vec<Certificate>,
+    /// Timestamp authority first, then its issuers up to the anchor.
     pub tsa_path: Vec<Certificate>,
+    /// DER CRLs used, including downloaded ones. Save them for offline replay.
     pub crls: Vec<Vec<u8>>,
 }
 
@@ -90,6 +95,7 @@ pub(crate) fn certificates(bytes: &[u8]) -> Result<Vec<Certificate>> {
 }
 
 impl TrustStore {
+    /// Trust exactly these self-signed roots.
     pub fn new(roots: Vec<Certificate>) -> Result<Self> {
         if roots.is_empty() || roots.iter().any(|c| !path::issuer_of(c, c)) {
             return Err(Error::Trust(

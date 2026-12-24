@@ -23,11 +23,16 @@ fn valid_name(s: &str) -> bool {
 
 /// The original bytes or a raw digest retained when the signing request was created.
 pub enum Original<'a> {
+    /// The original file bytes.
     File(&'a [u8]),
+    /// A digest saved when the request was created, with its algorithm.
     Hash(DigestAlgorithm, &'a [u8]),
 }
+/// One verified item of a signing callback.
 pub struct SignedFile {
+    /// File name from the request.
     pub name: String,
+    /// Detached DER CMS signature.
     pub signature: Vec<u8>,
 }
 #[derive(Deserialize)]
@@ -104,18 +109,25 @@ pub fn verify_signing(
 
 /// One encrypted document part. Use the logical document type without a trailing [].
 pub struct DocumentPart<'a> {
+    /// Logical document type, such as `taxpayer-card`.
     pub document_type: &'a str,
+    /// File name as listed in the signed metadata.
     pub file_name: &'a str,
+    /// Base64 of the encrypted envelope.
     pub encoded: &'a str,
 }
+/// One decrypted and verified document. Contains personal data.
 pub struct SharedDocument {
+    /// Logical document type from the signed metadata.
     pub document_type: String,
+    /// File name from the signed metadata.
     pub file_name: String,
     pdf: Zeroizing<Vec<u8>>,
     signed: Zeroizing<Vec<u8>>,
     user_signature: Option<Zeroizing<Vec<u8>>>,
 }
 impl SharedDocument {
+    /// Original PDF bytes.
     pub fn pdf(&self) -> &[u8] {
         &self.pdf
     }
@@ -128,15 +140,19 @@ impl SharedDocument {
         &self.signed
     }
 }
+/// Verified result of a sharing callback. Contains personal data.
 pub struct SharingPacket {
     metadata: Zeroizing<Vec<u8>>,
     signature: Zeroizing<Vec<u8>>,
+    /// Every document of the packet. Partial packets are rejected.
     pub documents: Vec<SharedDocument>,
 }
 impl SharingPacket {
+    /// Original bytes of the signed metadata.
     pub fn metadata_json(&self) -> &[u8] {
         &self.metadata
     }
+    /// CMS signature of the metadata.
     pub fn signed_metadata(&self) -> &[u8] {
         &self.signature
     }
@@ -194,9 +210,13 @@ fn unique_data<'de, D: serde::Deserializer<'de>>(
 
 /// Credentials for the classic encrypted multipart sharing profile.
 pub struct SharingReceiver<'a> {
+    /// Key for decryption.
     pub key: &'a KeyStore,
+    /// Your key-agreement certificate that matches `key`.
     pub recipient: &'a Certificate,
+    /// Authenticated sender certificates for static key agreement.
     pub originators: &'a [Certificate],
+    /// Expected Diia seal certificate.
     pub seal: &'a Certificate,
 }
 impl SharingReceiver<'_> {

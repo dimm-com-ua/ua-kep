@@ -112,7 +112,9 @@ fn add_index(raw: &[u8], idx: Any) -> Result<Any> {
 /// Optional independently cached status evidence for one archive TSA at its own validation instant.
 #[derive(Default)]
 pub struct ArchiveStatus {
+    /// Full DER OCSPResponse values. Empty means the embedded evidence is used.
     pub ocsp_responses: Vec<Vec<u8>>,
+    /// Additional DER CRLs.
     pub crls: Vec<Vec<u8>>,
 }
 
@@ -186,10 +188,10 @@ impl TrustStore {
                 return Err(Error::Trust("archive coverage, chronology or imprint"));
             }
             let mut material = ctx.material.clone();
-            if let Some(status) = statuses.get(i) {
-                if !status.ocsp_responses.is_empty() {
-                    material.ocsp_responses.clone_from(&status.ocsp_responses)
-                }
+            if let Some(status) = statuses.get(i)
+                && !status.ocsp_responses.is_empty()
+            {
+                material.ocsp_responses.clone_from(&status.ocsp_responses)
             }
             let mut historical = Context::from_parts(self, sig, material, None)?;
             if let Some(status) = statuses.get(i) {
@@ -294,6 +296,7 @@ impl TrustStore {
         self.validate_lta(&output, original, statuses)?;
         Ok(output)
     }
+    /// Add an archive timestamp to a package with LT evidence, using the signer's TSA.
     pub fn complete_lta(&self, lt: &Package, transport: &dyn Transport) -> Result<Package> {
         let req = self.archive_request(lt.signature(), Some(lt.signed_bytes()), &[])?;
         let response = Context::new(self, lt, Some(transport))?.fetch(

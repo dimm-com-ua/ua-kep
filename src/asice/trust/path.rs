@@ -215,23 +215,21 @@ impl webpki::ExtendedKeyUsageValidator for Usage<'_> {
 }
 fn check_hardware_eku(c: &Certificate, intermediate: bool, policy: &Policy) -> Result<()> {
     use sha2::{Digest, Sha256};
-    if let Some((critical, eku)) = c.tbs_certificate.get::<ExtendedKeyUsage>()? {
-        if eku.0.as_slice() == [HARDWARE] {
-            let known = [
-                hex!("5e7d58c786cd587c062f3cd3c2378b251d86f6d01dbfdcdbd224a75b498969a7"),
-                hex!("855e9cdc1a3396282dd0e5054b47e1133ca0b1beef3a71ea2781241e0d21d2f2"),
-                hex!("bb2d90aa2d801e9196cd0cc7ad0190914c8d2ac8c2ad458247874debcee140e5"),
-                hex!("4b36768e138d3543b07a2df8ed32e68f363a3479e674be9f18100645207ab854"),
-            ];
-            let id: [u8; 32] = Sha256::digest(c.to_der()?).into();
-            if critical
-                || !intermediate
-                || !(known.contains(&id) || policy.hardware_cas.contains(&id))
-            {
-                return Err(Error::Trust(
-                    "hardware marker does not grant signing permission",
-                ));
-            }
+    if let Some((critical, eku)) = c.tbs_certificate.get::<ExtendedKeyUsage>()?
+        && eku.0.as_slice() == [HARDWARE]
+    {
+        let known = [
+            hex!("5e7d58c786cd587c062f3cd3c2378b251d86f6d01dbfdcdbd224a75b498969a7"),
+            hex!("855e9cdc1a3396282dd0e5054b47e1133ca0b1beef3a71ea2781241e0d21d2f2"),
+            hex!("bb2d90aa2d801e9196cd0cc7ad0190914c8d2ac8c2ad458247874debcee140e5"),
+            hex!("4b36768e138d3543b07a2df8ed32e68f363a3479e674be9f18100645207ab854"),
+        ];
+        let id: [u8; 32] = Sha256::digest(c.to_der()?).into();
+        if critical || !intermediate || !(known.contains(&id) || policy.hardware_cas.contains(&id))
+        {
+            return Err(Error::Trust(
+                "hardware marker does not grant signing permission",
+            ));
         }
     }
     Ok(())

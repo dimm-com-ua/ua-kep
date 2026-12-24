@@ -7,114 +7,188 @@ use sha2::{Digest, Sha256};
 /// Major version of the serialized verification report.
 pub const REPORT_SCHEMA_VERSION: u16 = 1;
 
+/// Outcome of one check.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// The check passed.
     Valid,
+    /// The check failed conclusively.
     Invalid,
+    /// The check was not made or there is not enough evidence.
     Indeterminate,
 }
+/// Outcome of the technical qualified profile check.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Qualification {
+    /// The check was not reached.
     NotEvaluated,
+    /// No trusted list is configured.
     NoList,
+    /// A configured list has expired.
     StaleList,
+    /// The issuer had no granted service at the relevant time.
     NoListedIssuer,
+    /// More than one service matches.
     AmbiguousService,
+    /// The certificate lacks the required qualified statements.
     InsufficientStatements,
+    /// All technical conditions are met. This is not a legal conclusion.
     QualifiedProfile,
 }
+/// Detected container format.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Format {
+    /// CMS signature with the document inside.
     AttachedCms,
+    /// CMS signature stored separately from the document.
     DetachedCms,
+    /// ASiC-E archive.
     AsicE,
+    /// ASiC-S archive.
     AsicS,
+    /// Signed PDF.
     Pades,
+    /// XML signature.
     Xades,
+    /// Not a recognized container.
     Unknown,
 }
+/// Reason a report is not fully valid.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Issue {
+    /// Only integrity was checked because no trust store was given.
     MissingTrustStore,
+    /// Trust was not checked for this format or policy.
     TrustNotEvaluated,
+    /// The profile or algorithm is not supported.
     Unsupported,
+    /// The signature does not match.
     InvalidSignature,
+    /// The input cannot be parsed.
     Malformed,
+    /// Chain, timestamp or status evidence is missing or rejected.
     TrustNotEstablished,
+    /// The certificate was revoked at the validation time.
     Revoked,
+    /// A size limit was exceeded.
     InputTooLarge,
+    /// A detached signature needs the original document.
     MissingOriginal,
+    /// The supplied original differs from the signed document.
     DocumentMismatch,
+    /// One original was supplied for several documents.
     AmbiguousOriginal,
+    /// This format does not take a separate original.
     UnexpectedOriginal,
 }
 
+/// Signer certificate details. Contains personal data.
 #[derive(Clone, Serialize)]
 #[non_exhaustive]
 pub struct SignerReport {
+    /// Subject name of the certificate.
     pub subject: String,
+    /// Issuer name of the certificate.
     pub issuer: String,
+    /// Serial number in hexadecimal.
     pub serial_hex: String,
+    /// SHA-256 of the DER certificate.
     pub fingerprint_sha256: String,
+    /// Start of certificate validity.
     pub not_before: String,
+    /// End of certificate validity.
     pub not_after: String,
+    /// Hash function of the signature.
     pub digest: DigestAlgorithm,
+    /// Dotted OID of the signature algorithm.
     pub signature_oid: String,
 }
+/// Result for one signature of a multi-signature container.
 #[derive(Clone, Debug, Serialize)]
 #[non_exhaustive]
 pub struct SignatureResult {
+    /// SHA-256 of the signature value.
     pub signature_sha256: String,
+    /// Identifier of the countersigned signature, if any.
     pub parent_sha256: Option<String>,
+    /// SHA-256 of the signer certificate.
     pub certificate_sha256: String,
+    /// Integrity of this signature.
     pub integrity: Status,
 }
+/// One signed document.
 #[derive(Clone, Serialize)]
 #[non_exhaustive]
 pub struct DocumentReport {
+    /// File name, for archives only.
     pub name: Option<String>,
+    /// Size in bytes.
     pub size: usize,
+    /// SHA-256 of the document.
     pub sha256: String,
 }
+/// Checks that were requested.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Policy {
+    /// Integrity only.
     Integrity,
+    /// LT evidence of a detached signature.
     DetachedTrust,
+    /// LT evidence of an attached signature.
     AttachedTrust,
+    /// Timestamp, chain and revocation evidence.
     Lt,
+    /// The supported X-Long Type 1 profile.
     Xl,
+    /// LT evidence plus archive timestamps.
     Lta,
 }
 
+/// Separate integrity, trust and qualification results for one input.
 #[derive(Clone, Serialize)]
 #[non_exhaustive]
 #[must_use = "check integrity and trust before relying on the document"]
 pub struct VerificationReport {
+    /// Equals [`REPORT_SCHEMA_VERSION`].
     pub schema_version: u16,
     /// Which checks were requested, regardless of whether they passed.
     pub policy: Policy,
+    /// Detected container format.
     pub format: Format,
+    /// Overall outcome under the requested policy.
     pub status: Status,
+    /// Whether the signature matches the document.
     pub integrity: Status,
+    /// Whether the signer is trusted under the requested policy.
     pub trust: Status,
+    /// Whether the qualified profile check passed.
     pub qualification: Status,
+    /// Details of the qualified profile check.
     pub qualification_reason: Qualification,
+    /// Signer certificates.
     pub signers: Vec<SignerReport>,
+    /// Individual results for multi-signature input.
     pub signature_results: Vec<SignatureResult>,
+    /// Signed documents.
     pub documents: Vec<DocumentReport>,
+    /// Reasons the report is not fully valid.
     pub issues: Vec<Issue>,
+    /// Trusted timestamp in Unix seconds.
     pub timestamp_unix: Option<u64>,
+    /// Archive timestamps in Unix seconds.
     pub archive_times: Vec<u64>,
+    /// Signer chain fingerprints, leaf first.
     pub chain_sha256: Vec<String>,
+    /// Timestamp authority chain fingerprints, leaf first.
     pub tsa_chain_sha256: Vec<String>,
 }
 fn hex(bytes: &[u8]) -> String {
@@ -371,6 +445,7 @@ impl VerificationReport {
         }
         self
     }
+    /// Check an attached DER signature including trust.
     #[cfg(feature = "asice")]
     pub fn attached(signature: &[u8], store: &crate::asice::trust::TrustStore) -> Self {
         let mut report = Self::cms(signature, None);
@@ -380,6 +455,7 @@ impl VerificationReport {
         }
         report.trust(store.validate_attached(signature, &[]))
     }
+    /// Check a detached DER signature including trust.
     #[cfg(feature = "asice")]
     pub fn detached(
         document: &[u8],
@@ -393,6 +469,7 @@ impl VerificationReport {
         }
         report.trust(store.validate_detached(document, signature, &[]))
     }
+    /// Check a signature with archive timestamps.
     #[cfg(feature = "asice")]
     pub fn lta(
         signature: &[u8],
@@ -419,6 +496,7 @@ impl VerificationReport {
         }
     }
 
+    /// Detect the format and apply the selected policy. It never falls back to a weaker one.
     #[cfg(feature = "asice")]
     pub fn auto_with_policy(
         input: &[u8],
@@ -618,12 +696,17 @@ impl AsicPolicy<'_> {
         }
     }
 }
+/// Verification policy, also available as `VerificationPolicy`.
 #[cfg(feature = "asice")]
 #[non_exhaustive]
 pub enum AsicPolicy<'a> {
+    /// Integrity only.
     Integrity,
+    /// Require timestamp, chain and revocation evidence.
     Lt(&'a crate::asice::trust::TrustStore),
+    /// Require the supported X-Long Type 1 profile.
     Xl(&'a crate::asice::trust::TrustStore),
+    /// Require LT evidence and archive timestamps.
     Lta(
         &'a crate::asice::trust::TrustStore,
         &'a [crate::asice::trust::ArchiveStatus],

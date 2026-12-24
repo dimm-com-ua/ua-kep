@@ -12,7 +12,9 @@ use std::fmt;
 use tc_bigint::{ArrayEncoding, PaddedBigUint};
 use tc_binpoly::{BinField, PaddedBinPoly};
 use tc_dstu4145::Dstu4145Curve;
-use tc_ec_core::{BinaryFieldElement, CoordinateSystem, Curve, FieldElement, Point};
+#[cfg(all(feature = "keys", any(feature = "asice", test)))]
+use tc_ec_core::BinaryFieldElement;
+use tc_ec_core::{CoordinateSystem, Curve, FieldElement, Point};
 use tc_ec_key::EcPrivateKey;
 
 pub struct F2mCtCurve {
@@ -185,7 +187,7 @@ impl fmt::Debug for F2mCtCurve {
     }
 }
 
-#[cfg(feature = "keys")]
+#[cfg(all(feature = "keys", any(feature = "asice", test)))]
 pub(crate) fn compressed(params: &der::asn1::Any, scalar: &[u8]) -> Result<Vec<u8>> {
     let (curve, size) = super::domain(params)?;
     let domain = Public {

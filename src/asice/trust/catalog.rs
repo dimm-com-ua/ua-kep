@@ -7,29 +7,42 @@ use zip::CompressionMethod;
 const MAX_JSON: usize = 1024 * 1024;
 const MAX_ZIP: usize = 16 * 1024 * 1024;
 
+/// One provider entry of the `CAs.json` directory. Routing hints only.
 #[derive(Debug, Deserialize)]
 pub struct Authority {
+    /// Common names of the issuing certificates.
     #[serde(rename = "issuerCNs")]
     pub issuer_cns: Vec<String>,
+    /// State registry code of the provider.
     #[serde(rename = "codeEDRPOU", default)]
     pub edrpou: Option<String>,
+    /// Main host of the provider.
     pub address: String,
+    /// Host of the CMP certificate lookup service.
     #[serde(rename = "cmpAddress", default)]
     pub cmp_address: Option<String>,
+    /// The `directAccess` value of the directory.
     #[serde(rename = "directAccess", default)]
     pub direct_access: Option<bool>,
+    /// The `cmpCompatibility` value of the directory.
     #[serde(rename = "cmpCompatibility", default)]
     pub cmp_compatibility: Option<u32>,
+    /// The `qscdSNInCert` value of the directory.
     #[serde(rename = "qscdSNInCert", default)]
     pub qscd_sn_in_cert: Option<bool>,
+    /// The `certsInKey` value of the directory.
     #[serde(rename = "certsInKey", default)]
     pub certs_in_key: Option<bool>,
+    /// Host or URL of the OCSP service.
     #[serde(rename = "ocspAccessPointAddress", default)]
     pub ocsp_address: Option<String>,
+    /// Port of the OCSP service.
     #[serde(rename = "ocspAccessPointPort", default, deserialize_with = "port")]
     pub ocsp_port: Option<u16>,
+    /// Host or URL of the timestamp service.
     #[serde(rename = "tspAddress", default)]
     pub tsp_address: Option<String>,
+    /// Port of the timestamp service.
     #[serde(rename = "tspAddressPort", default, deserialize_with = "port")]
     pub tsp_port: Option<u16>,
 }
@@ -101,12 +114,15 @@ impl Authority {
     }
 }
 
+/// Provider directory parsed from `CAs.json`. It never grants trust.
 #[derive(Debug, Default)]
 pub struct CaDirectory(Vec<Authority>);
 impl CaDirectory {
+    /// Read `CAs.json` from disk, up to 1 MiB.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         Self::from_json(&read(path.as_ref(), MAX_JSON)?)
     }
+    /// Parse `CAs.json`. Empty and ambiguous directories are rejected.
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_JSON {
             return Err(Error::Trust("CAs.json exceeds 1 MiB"));
@@ -129,17 +145,21 @@ impl CaDirectory {
         }
         Ok(Self(entries))
     }
+    /// All providers in file order.
     pub fn entries(&self) -> &[Authority] {
         &self.0
     }
+    /// Find a provider by the common name of an issuing certificate.
     pub fn by_issuer(&self, cn: &str) -> Option<&Authority> {
         self.0
             .iter()
             .find(|a| a.issuer_cns.iter().any(|name| name.trim() == cn.trim()))
     }
+    /// Find a provider by its state registry code.
     pub fn by_edrpou(&self, code: &str) -> Option<&Authority> {
         self.0.iter().find(|a| a.edrpou.as_deref() == Some(code))
     }
+    /// Find the provider that issued a certificate, by issuer common name.
     pub fn for_certificate(&self, cert: &Certificate) -> Option<&Authority> {
         self.by_issuer(Self::issuer_cn(cert)?)
     }
@@ -177,6 +197,7 @@ fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 impl TrustStore {
+    /// Load `CAs.json` and `CACertificates.zip`, trusting only the pinned roots.
     pub fn from_files(
         cas: impl AsRef<Path>,
         zip: impl AsRef<Path>,
@@ -188,17 +209,21 @@ impl TrustStore {
             pins,
         )
     }
+    /// Same as [`TrustStore::from_files`] for resources in memory.
     pub fn from_bytes(cas: &[u8], bundle: &[u8], pins: &[[u8; 32]]) -> Result<Self> {
         let directory = CaDirectory::from_json(cas)?;
         Ok(Self::pinned(bundle, pins)?.with_directory(directory))
     }
+    /// Attach a provider directory for endpoint lookups.
     pub fn with_directory(mut self, directory: CaDirectory) -> Self {
         self.directory = directory;
         self
     }
+    /// The attached provider directory, empty by default.
     pub fn directory(&self) -> &CaDirectory {
         &self.directory
     }
+    /// Untrusted issuer candidates loaded with the store.
     pub fn local_certificates(&self) -> &[Certificate] {
         &self.local
     }
