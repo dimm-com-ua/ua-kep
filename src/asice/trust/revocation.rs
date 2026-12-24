@@ -101,6 +101,7 @@ impl Context<'_> {
             &self.store.roots,
             Role::Responder,
             produced,
+            &self.store.policy,
         )?;
         if chain.get(1) != Some(issuer) {
             return Err(Error::Trust("indirect OCSP delegation"));

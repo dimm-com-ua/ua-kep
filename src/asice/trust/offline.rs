@@ -187,7 +187,15 @@ fn offline_trust_dstu() {
             .as_secs();
         path::ca(&root, at, 0).unwrap();
         if tsa {
-            path::path(&child, &[], &[root], Role::Tsa, at).unwrap();
+            path::path(
+                &child,
+                &[],
+                &[root],
+                Role::Tsa,
+                at,
+                &path::Policy::default(),
+            )
+            .unwrap();
         }
     }
 }
