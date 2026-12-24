@@ -101,6 +101,23 @@ impl F2mCtCurve {
         }
         Ok(key)
     }
+
+    /// Affine x of `d * h * Q` for a validated public point Q.
+    #[cfg(feature = "keys")]
+    pub(super) fn agree(
+        &self,
+        public: &Public,
+        scalar: &[u8],
+        peer: &super::F2mCtPoint<'_>,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let key = self.matched(public, scalar)?;
+        let h = self.cofactor.as_ref().ok_or(Error::Key)?;
+        let point = self.point(peer.normalize())?.multiply(h).multiply(key.d());
+        let x = point.x().ok_or(Error::Key)?;
+        let mut out = zeroize::Zeroizing::new(vec![0; x.encoded_length()]);
+        x.encode_to(&mut out);
+        Ok(out)
+    }
 }
 impl<'a> Curve for &'a F2mCtCurve {
     type Field = F2mFieldElement;

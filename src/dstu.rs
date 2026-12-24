@@ -96,43 +96,22 @@ impl Public {
         c.create_point(&xb, &yb).map_err(|_| Error::Key)
     }
 
+    /// Cofactor agreement. The secret scalar only meets the table-free private
+    /// arithmetic also used for signing. The peer point is public.
     #[cfg(feature = "keys")]
     pub(crate) fn agree(&self, scalar: &[u8], peer: &Self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
-        use tc_ec_core::Point;
         if self.size != peer.size {
             return Err(Error::Key);
         }
-        let key = self.matched_key(scalar)?;
         // Validate subgroup membership before any private-key operation on the peer.
         let public = EcPublicKey::<&F2mCtCurve>::new(peer.generator(), &peer.decompress()?)
             .map_err(|_| Error::Key)?;
-        let h = peer.curve.cofactor().ok_or(Error::Key)?;
-        let point = public.q().multiply(h).multiply(key.d()).normalize();
-        let mut x = zeroize::Zeroizing::new(vec![0; peer.curve.field_element_encoding_length()]);
-        point.x().ok_or(Error::Key)?.encode_to(&mut x);
-        Ok(x)
+        private::F2mCtCurve::new(self)?.agree(self, scalar, public.q())
     }
     fn generator(&self) -> F2mCtPoint<'_> {
         generator_for(&self.curve, self.size)
     }
 
-    #[cfg(feature = "keys")]
-    pub(crate) fn matched_key(
-        &self,
-        scalar: &[u8],
-    ) -> Result<tc_ec_key::EcPrivateKey<&F2mCtCurve>> {
-        use tc_ec_core::Point;
-        use tc_ec_key::EcPrivateKey;
-        if scalar.len() != self.size {
-            return Err(Error::Key);
-        }
-        let Ok(d) = PaddedBigUint::from_le(scalar);
-        let key = EcPrivateKey::<&F2mCtCurve>::new(self.generator(), d).map_err(|_| Error::Key)?;
-        if key.g().multiply(key.d()).negate() != self.decompress()? {
-            return Err(Error::Key);
-        }
-        Ok(key)
-    }
     #[cfg(feature = "keys")]
     pub(crate) fn check_signing_key(&self, scalar: &[u8]) -> Result<()> {
         private::F2mCtCurve::new(self)?.matched(self, scalar)?;
@@ -244,5 +223,45 @@ fn kupyna_named_domains() {
             dke: None,
         };
         assert_eq!(domain(&Any::encode_from(&params).unwrap()).unwrap().1, size);
+    }
+}
+
+#[cfg(all(test, feature = "keys"))]
+#[test]
+fn agreement_matches_upstream_arithmetic() {
+    use tc_ec_core::Point;
+    for (id, size) in [(CURVE6, 32), (CURVE7, 39), (CURVE8, 46), (CURVE9, 54)] {
+        let params = Any::encode_from(&Parameters {
+            curve: Any::encode_from(&id).unwrap(),
+            dke: None,
+        })
+        .unwrap();
+        let party = |seed: u8| {
+            let mut scalar: Vec<u8> = (0..size)
+                .map(|i| {
+                    seed.wrapping_mul(31)
+                        .wrapping_add((i as u8).wrapping_mul(7))
+                })
+                .collect();
+            // Stay below the group order on every curve.
+            scalar[size - 2..].fill(0);
+            let mut point = compressed(&params, &scalar).unwrap();
+            point.reverse();
+            let (curve, size) = domain(&params).unwrap();
+            (scalar, Public { curve, point, size })
+        };
+        let (a, a_pub) = party(3);
+        let (b, b_pub) = party(5);
+        let shared = a_pub.agree(&a, &b_pub).unwrap();
+        assert_eq!(*shared, *b_pub.agree(&b, &a_pub).unwrap());
+        // Independent upstream point arithmetic must give the same secret.
+        let Ok(d) = PaddedBigUint::from_le(&a);
+        let h = b_pub.curve.cofactor().unwrap();
+        let q = b_pub.decompress().unwrap().multiply(h).multiply(&d);
+        let mut x = vec![0; b_pub.curve.field_element_encoding_length()];
+        q.normalize().x().unwrap().encode_to(&mut x);
+        assert_eq!(*shared, x);
+        // A scalar that does not belong to the certificate is refused.
+        assert!(a_pub.agree(&b, &b_pub).is_err());
     }
 }
